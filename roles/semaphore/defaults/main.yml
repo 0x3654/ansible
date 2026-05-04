@@ -23,14 +23,3 @@ deploy_path: "/server/{{ ansible_role_name | basename }}"  # noqa: var-naming[no
 # File permissions
 directory_mode: "0755"  # noqa: var-naming[no-role-prefix]
 file_mode: "0644"  # noqa: var-naming[no-role-prefix]
-
-# Semaphore config (see vars/secrets.yml for sensitive data)
-semaphore_domain_name: "semaphore.0x3654.com"  # noqa: var-naming[no-role-prefix]
-semaphore_port: "3210"  # noqa: var-naming[no-role-prefix]
-semaphore_container_port: "3000"  # internal port inside Docker container  # noqa: var-naming[no-role-prefix]
-semaphore_web_root: "https://{{ semaphore_domain_name }}"  # noqa: var-naming[no-role-prefix]
-semaphore_admin: "admin"  # noqa: var-naming[no-role-prefix]
-semaphore_admin_name: "Admin"  # noqa: var-naming[no-role-prefix]
-semaphore_admin_email: "admin@localhost"  # noqa: var-naming[no-role-prefix]
-semaphore_cert_path: "{{ pwd }}/certbot"  # noqa: var-naming[no-role-prefix]
-semaphore_container_uid: "1001"  # UID of semaphore user inside Docker image  # noqa: var-naming[no-role-prefix]
