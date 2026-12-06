@@ -1,5 +1,14 @@
 ---
-- name: Bootstrap system and configure SSH root access
+# Initial bootstrap of a fresh VPS: python, key-only root SSH, base packages.
+#
+# Order matters for lockout safety: the public keys are installed first, the
+# sshd config is validated with `sshd -t` and only then is sshd restarted with
+# password authentication off.
+#
+# Run against the host before it has an inventory entry, e.g.:
+#   ansible-playbook -i "<ip>," playbooks/init-new-server.yml \
+#     -e '{"init_ssh_pubkeys": ["ssh-ed25519 AAAA... comment"]}'
+- name: Bootstrap a fresh VPS (python, SSH hardening, base packages)
   hosts: "{{ target_hosts | default('all') }}"
   gather_facts: false
   become: true
@@ -9,72 +18,34 @@
     ubuntu_user: ubuntu
     ansible_user: root
     ansible_python_interpreter: /bin/sh
-    forse_update_htop: "true"
+    # pubkeys installed for root BEFORE password auth is switched off; the
+    # first entry must be the key this run authenticates with
+    init_ssh_pubkeys:
+      - "{{ lookup('file', '~/.ssh/id_ed25519.pub') }}"
+    # Key-only root login: the three directives go on top of sshd_config,
+    # exactly once each. Images append their own "PasswordAuthentication yes"
+    # (twice on Kamatera) and sshd takes the first value it meets.
+    init_sshd_header: |
+      PasswordAuthentication no
+      PermitRootLogin prohibit-password
+      KbdInteractiveAuthentication no
+    # what `sshd -T` prints for the above (sshd keeps its old keyword)
+    init_sshd_effective_wanted:
+      - 'passwordauthentication no'
+      - 'permitrootlogin without-password'
+      - 'kbdinteractiveauthentication no'
+    # any directive line, live or commented out (python re syntax: no [[:space:]])
+    init_sshd_directive: '(?m)^[ \t]*#?[ \t]*(PermitRootLogin|PasswordAuthentication|KbdInteractiveAuthentication)[ \t][^\n]*\n?'
     required_packages:
       - docker-ce
       - docker-compose-plugin
     install_docker_repo: true
-    # Отключаем проверку версии Python для Ubuntu 20.04
-    ansible_python_version_required: false
 
   pre_tasks:
-    - name: Check Python version
-      ansible.builtin.raw: python3 --version
-      register: python_version
-      changed_when: false
-      failed_when: false
-
-    - name: Display detected Python version
-      ansible.builtin.debug:
-        msg: "Detected Python version: {{ python_version.stdout | default('not found') }}"
-
-    - name: Install python3 if not present
+    - name: Install python3 if the image has none
       ansible.builtin.raw: |
         if ! command -v python3 >/dev/null 2>&1; then
           apt-get update && apt-get install -y python3
-        fi
-      changed_when: false
-
-    - name: Check if Python 3.11 is already installed
-      ansible.builtin.raw: test -x /usr/local/bin/python3.11 && test -f /usr/local/lib/python3.11/site-packages/apt/__init__.py
-      register: python311_installed
-      changed_when: false
-      failed_when: false
-
-    - name: Ensure Python 3.11 and python-apt are installed (Ubuntu 20.04 arm64)
-      ansible.builtin.raw: |
-        set -e
-        apt-get update
-        apt-get install -y build-essential wget libssl-dev zlib1g-dev libbz2-dev libreadline-dev \
-          libsqlite3-dev libapt-pkg-dev git liblzma-dev libncurses5-dev libgdbm-dev libnss3-dev libffi-dev
-        cd /tmp
-        wget -q https://www.python.org/ftp/python/3.11.9/Python-3.11.9.tgz
-        tar -xzf Python-3.11.9.tgz
-        cd Python-3.11.9
-        ./configure --with-ensurepip=install --with-openssl=rpath
-        make -j"$(nproc)"
-        make altinstall
-        cd /
-        rm -rf /tmp/Python-3.11.9*
-        /usr/local/bin/python3.11 -m ensurepip --upgrade
-        /usr/local/bin/python3.11 -m pip install --upgrade pip
-        # Скачаем и соберём python-apt вручную
-        cd /tmp
-        rm -rf python-apt python-apt-*
-        wget -q https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/python-apt/2.0.0ubuntu0.20.04.2/python-apt_2.0.0ubuntu0.20.04.2.tar.xz
-        tar -tf python-apt_2.0.0ubuntu0.20.04.2.tar.xz | head -1 | cut -d/ -f1 > /tmp/tar_dir.txt
-        TAR_DIR=$(cat /tmp/tar_dir.txt)
-        tar -xf python-apt_2.0.0ubuntu0.20.04.2.tar.xz
-        cd "$TAR_DIR"
-        /usr/local/bin/python3.11 setup.py build
-        /usr/local/bin/python3.11 setup.py install
-      changed_when: false
-      when: python311_installed.rc != 0
-
-    - name: Ensure /usr/bin/python3 symlink points to Python 3.11
-      ansible.builtin.raw: |
-        if [ -x /usr/local/bin/python3.11 ]; then
-          ln -sf /usr/local/bin/python3.11 /usr/bin/python3
         fi
       changed_when: false
 
@@ -85,67 +56,109 @@
         fi
       changed_when: false
 
-    - name: Set python interpreter for subsequent tasks to Python 3.11
+    - name: Use the system python from here on
       ansible.builtin.set_fact:
-        ansible_python_interpreter: /usr/local/bin/python3.11
+        ansible_python_interpreter: /usr/bin/python3
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    # Legacy: Ubuntu 20.04 arm64 images ship no usable python for ansible.
+    # Gated on facts - on anything else this block must never run (it builds
+    # python into /usr/local and repoints /usr/bin/python3).
+    - name: Build Python 3.11 from source (Ubuntu 20.04 arm64 only)
+      when:
+        - ansible_facts['distribution'] | default('') == 'Ubuntu'
+        - ansible_facts['distribution_version'] | default('') == '20.04'
+        - ansible_facts['architecture'] | default('') == 'aarch64'
+        - not (ansible_facts['python']['version']['major'] == 3 and ansible_facts['python']['version']['minor'] >= 11)
+      block:
+        - name: Build and install Python 3.11
+          ansible.builtin.raw: |
+            set -e
+            apt-get update
+            apt-get install -y build-essential wget libssl-dev zlib1g-dev libbz2-dev libreadline-dev \
+              libsqlite3-dev libapt-pkg-dev git liblzma-dev libncurses5-dev libgdbm-dev libnss3-dev libffi-dev
+            cd /tmp
+            wget -q https://www.python.org/ftp/python/3.11.9/Python-3.11.9.tgz
+            tar -xzf Python-3.11.9.tgz
+            cd Python-3.11.9
+            ./configure --with-ensurepip=install --with-openssl=rpath
+            make -j"$(nproc)"
+            make altinstall
+            cd /
+            rm -rf /tmp/Python-3.11.9*
+          changed_when: false
+
+        - name: Switch to the built interpreter and re-gather facts
+          ansible.builtin.set_fact:
+            ansible_python_interpreter: /usr/local/bin/python3.11
+
+        - name: Re-gather facts with the built interpreter
+          ansible.builtin.setup:
 
     - name: Set ansible_user for Ubuntu servers
       when: "'ubuntu_servers' in group_names"
       ansible.builtin.set_fact:
         ansible_user: "{{ ubuntu_user }}"
 
-    - name: Gather facts with new interpreter
-      ansible.builtin.setup:
+    - name: Install public keys for root
+      ansible.posix.authorized_key:
+        user: root
+        state: present
+        key: "{{ item }}"
+      loop: "{{ init_ssh_pubkeys }}"
 
-    - name: Check if SSH config needs changes
-      ansible.builtin.raw: |
-        grep -q 'PermitRootLogin yes' /etc/ssh/sshd_config 2>/dev/null || echo "needs_change"
-        grep -q 'PasswordAuthentication no' /etc/ssh/sshd_config 2>/dev/null || echo "needs_change"
-      register: ssh_config_status
+    - name: Read sshd_config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: init_sshd_cfg
+
+    - name: Compute the hardened sshd_config
+      ansible.builtin.set_fact:
+        init_sshd_new_cfg: "{{ init_sshd_header ~ (init_sshd_cfg.content | b64decode | regex_replace(init_sshd_directive, '')) }}"
+
+    - name: Read effective sshd settings
+      ansible.builtin.command: sshd -T
+      register: init_sshd_effective
       changed_when: false
-      failed_when: false
 
-    - name: Configure SSH only if needed
-      when: "'needs_change' in ssh_config_status.stdout"
+    - name: Decide whether hardening is needed
+      ansible.builtin.set_fact:
+        init_sshd_needs_hardening: >-
+          {{ (init_sshd_cfg.content | b64decode) != init_sshd_new_cfg
+             or init_sshd_effective_wanted | difference(init_sshd_effective.stdout_lines | map('lower') | list) | length > 0 }}
+
+    - name: Apply SSH hardening
+      when: init_sshd_needs_hardening | bool
       block:
-        - name: Ensure root SSH login is enabled
-          ansible.builtin.lineinfile:
-            path: /etc/ssh/sshd_config
-            regexp: '^PermitRootLogin'
-            line: 'PermitRootLogin yes'
-            state: present
+        - name: Write the hardened sshd_config (validated before it replaces the live file)
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config
+            content: "{{ init_sshd_new_cfg }}"
+            owner: root
+            group: root
+            mode: "0644"
+            validate: /usr/sbin/sshd -t -f %s
 
-        - name: Install public keys for root
-          ansible.posix.authorized_key:
-            user: root
-            state: present
-            key: "{{ lookup('file', '~/.ssh/id_rsa.pub') }}"
-
-        - name: Disable password authentication for SSH
-          ansible.builtin.lineinfile:
-            path: /etc/ssh/sshd_config
-            regexp: '^PasswordAuthentication'
-            line: 'PasswordAuthentication no'
-            state: present
-
-        - name: Restart sshd service
+        - name: Restart sshd
           ansible.builtin.service:
             name: ssh
             state: restarted
 
-  handlers:
-    - name: Restart sshd service
-      ansible.builtin.service:
-        name: ssh
-        state: restarted
+        - name: Confirm the effective settings after the restart
+          ansible.builtin.command: sshd -T
+          register: init_sshd_after
+          changed_when: false
+          failed_when: init_sshd_effective_wanted | difference(init_sshd_after.stdout_lines | map('lower') | list) | length > 0
 
   tasks:
     - name: Change sudoers file to NOPASSWD for sudo group (Debian 11+)
       become: true
       when: >
         (ansible_facts['os_family'] | default('')) == "Debian"
+        and ansible_facts['distribution'] == "Debian"
         and (ansible_facts['distribution_major_version'] | default('0')) | int >= 11
-        and (ansible_facts['distribution'] | default('')) == 'Debian'
       ansible.builtin.lineinfile:
         path: /etc/sudoers
         state: present
@@ -160,18 +173,12 @@
         fi
       changed_when: false
 
-    - name: APT update, upgrade, and install packages
-      when: ansible_pkg_mgr == 'apt'
-      block:
-        - name: APT Dist upgrade
-          ansible.builtin.apt:
-            upgrade: dist
-
-        - name: APT Install required packages
-          ansible.builtin.apt:
-            name: "{{ required_packages }}"
-            state: present
-            force: true
+    - name: APT management (docker repository, dist upgrade, base packages)
+      ansible.builtin.include_role:
+        name: common
+        tasks_from: apt.yml
+      vars:
+        common_required_packages: "{{ required_packages }}"
 
     # TODO FIX THIS TASK. add permission for media folders
     - name: Ensure host media folders exist
