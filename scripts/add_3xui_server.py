@@ -37,6 +37,10 @@ def main():
         sys.exit("usage: add_3xui_server.py <domain_name> <fragment.yml>")
     domain, fragment = sys.argv[1], sys.argv[2]
 
+    inv = ["git", "-C", INVENTORY]
+    # submodule checkouts are detached HEAD: no `git pull` here, fetch + rebase
+    run(inv + ["fetch", "-q", "origin", "main"])
+
     with open(fragment) as fh:
         entry = yaml.safe_load(fh)
 
@@ -60,11 +64,10 @@ def main():
             os.unlink(tmppath)
     os.unlink(fragment)
 
-    # инвентарь (сабмодуль): коммит точным pathspec, пуш
-    inv = ["git", "-C", INVENTORY]
-    run(inv + ["pull", "--rebase", "--autostash", "origin", "main"])
+    # инвентарь (сабмодуль): коммит точным pathspec поверх origin/main, пуш
     run(inv + ["add", "--", SECRETS_REL])
     run(inv + ["commit", "-m", f"vpnserver: register {domain} in the vault dict", "--", SECRETS_REL])
+    run(inv + ["rebase", "--autostash", "FETCH_HEAD"])
     run(inv + ["push", "origin", "HEAD:main"])
 
     # основной репозиторий: пин на новый коммит инвентаря и пуш
