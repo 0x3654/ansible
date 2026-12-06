@@ -93,12 +93,25 @@
   tags: [ssl, certbot]
   block:
     - name: Stop nginx before certbot
+      # synchronous on purpose: with async the task returned while nginx was
+      # still shutting down (graceful QUIT/5 can outlast the poll window) and
+      # certbot then failed to bind port 80
       ansible.builtin.service:
         name: nginx
         state: stopped
       failed_when: false
-      async: 10
-      poll: 2
+
+    - name: Wait until port 80 is free for certbot
+      # any bind address counts: a listener left on :80 means certbot's
+      # standalone server cannot start. Exhausted retries are a real failure,
+      # not something to run certbot through.
+      ansible.builtin.shell: ss -H -ltn '( sport = :80 )'
+      register: common_certbot_port80
+      until: common_certbot_port80.stdout | trim | length == 0
+      retries: 30
+      delay: 2
+      changed_when: false
+      when: ansible_facts['system'] == 'Linux'
 
     - name: Temporarily open port 80 for certbot
       ansible.builtin.include_tasks: firewall.yml
@@ -165,9 +178,9 @@
 
   always:
     - name: Start nginx after certbot
+      # synchronous as well: the next role in the weekly loop must find
+      # the host back in the state it was left in
       ansible.builtin.service:
         name: nginx
         state: started
       failed_when: false
-      async: 10
-      poll: 2
