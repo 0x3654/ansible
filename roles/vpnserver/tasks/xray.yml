@@ -237,13 +237,40 @@
       register: vpnserver_sub_vhost_rendered
 
     - name: Render subscription links
-      # direct link (exit hosts only) + chain links in one base64 body.
+      # entry hosts publish their chains, a host flagged
+      # vpnserver_publish_subscription (ru2, "вход в РФ") its direct link.
+      # Exit hosts publish nothing: a direct link would hand out a
+      # disposable address as an entry.
       # No trailing bytes after the base64: the aggregator's lua decoder
       # is strict; newlines live INSIDE the encoded text.
+      when: >-
+        vpnserver_entry_only | default(false) | bool
+        or vpnserver_publish_subscription | default(false) | bool
       ansible.builtin.copy:
         dest: "{{ vpnserver_sub_webroot }}/{{ vpnserver_sub_path }}/{{ vpnserver_sub_id }}"
         mode: "0644"
         content: "{{ lookup('template', 'xray/sub-links.j2') | b64encode }}"
+
+    - name: Find subscription files this host must no longer serve
+      # a changed sub_id leaves the old file behind; an exit host keeps the
+      # direct-link file of earlier deploys
+      ansible.builtin.find:
+        paths: "{{ vpnserver_sub_webroot }}/{{ vpnserver_sub_path }}"
+        file_type: file
+      register: vpnserver_sub_files
+      no_log: true
+
+    - name: Remove them
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: >-
+        {{ vpnserver_sub_files.files
+           | rejectattr('path', 'equalto', vpnserver_sub_webroot ~ '/' ~ vpnserver_sub_path ~ '/' ~ vpnserver_sub_id)
+           | list
+           if (vpnserver_entry_only | default(false) | bool or vpnserver_publish_subscription | default(false) | bool)
+           else vpnserver_sub_files.files | list }}
+      no_log: true
 
     - name: Remove the legacy 3x-ui container
       # it still holds the old inbound (8443) and the panel sub listener

@@ -40,6 +40,12 @@ vpnserver_configs_dir: /Users/m/code/ansible/configs
 # client UUID per chain); later runs converge from the entry alone.
 vpnserver_entry_only: false
 vpnserver_chain_exits: []
+
+# Does this host publish its own direct link in the subscription? Off by
+# default: exit hosts accept the entry's chains but hand out no link of
+# their own (a direct link would use a disposable address as an entry).
+# On for the "вход в РФ" host (ru2), whose subscription is its direct link.
+vpnserver_publish_subscription: false
 vpnserver_cert_path: "{{ pwd }}/certbot"
 vpnserver_fail2ban_path: "{{ path }}/fail2ban"
 
