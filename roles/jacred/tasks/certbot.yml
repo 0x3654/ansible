@@ -1,5 +1,9 @@
 ---
 - name: Include common certbot tasks
+  # same gate as the role's main.yml: only the server mode owns a certificate,
+  # the parser node has none - the weekly certbot playbook calls this file
+  # on every host of jacred_role
+  when: jacred_mode == "server"
   ansible.builtin.include_role:
     name: common
     tasks_from: certbot.yml

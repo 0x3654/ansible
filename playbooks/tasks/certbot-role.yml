@@ -1,0 +1,22 @@
+---
+# One item of the certbot loop in playbooks/certbot.yml: run the role's
+# tasks/certbot.yml adapter on the hosts of its <role>_role group.
+# A failure is recorded and the loop moves on to the next role; the play
+# reports the whole list once every item was attempted.
+
+- name: "certbot | {{ certbot_role }}"
+  when:
+    - inventory_hostname in groups[certbot_role ~ '_role'] | default([])
+    - inventory_hostname not in certbot_role_skip[certbot_role] | default([])
+  tags: [certbot]
+  block:
+    - name: "Run {{ certbot_role }} certbot tasks"
+      ansible.builtin.include_role:
+        name: "{{ certbot_role }}"
+        tasks_from: certbot.yml
+
+  rescue:
+    - name: Record the failure and continue
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/certbot-failed.yml"
+      vars:
+        certbot_item: "{{ certbot_role }}"

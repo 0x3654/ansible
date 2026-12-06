@@ -1,0 +1,11 @@
+---
+# Shared rescue step of the certbot loop (playbooks/certbot.yml): remember
+# the failed item; the play fails with the whole list after the loop.
+
+- name: Remember the failed item
+  ansible.builtin.set_fact:
+    certbot_failed: "{{ certbot_failed | default([]) + [certbot_item] }}"
+
+- name: Report and go on with the next item
+  ansible.builtin.debug:
+    msg: "certbot: {{ certbot_item }} failed on {{ inventory_hostname }} - continuing with the remaining items"

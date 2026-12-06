@@ -4,9 +4,27 @@
   # semaphore_role excluded: moro's semaphore lives on tailscale/localhost
   # (no LE cert, and semaphore_domain_name is undefined there - the certbot
   # section would crash), ae2's semaphore is not deployed (vhost stub only)
-  hosts: vpnserver_role:subnginx3xui_role:untilwall_role:lampa_role:trackertop_role:vdl_role
+  # micro excluded: jacred runs there in parser mode and owns no certificate
+  hosts: vpnserver_role:subnginx3xui_role:untilwall_role:lampa_role:trackertop_role:vdl_role:marks_role:jacred_role:!micro
   vars:
     ansible_roles_path: "{{ playbook_dir }}/../roles"
+    # Every role that owns a certificate through its own tasks/certbot.yml.
+    # The adapter runs on the hosts of the matching <role>_role group, one
+    # role at a time: a failing role is recorded and the rest still run.
+    # A new cert-owning role goes here and into `hosts` above.
+    certbot_roles:
+      - vpnserver
+      - subnginx3xui
+      - untilwall
+      - lampa
+      - trackertop
+      - vdl
+      - marks
+      - jacred
+    # Hosts where the role is installed but its certificate is none of this
+    # loop's business
+    certbot_role_skip:
+      vpnserver: [ru2]  # ru2: web host certificate, see the ru2 block below
   pre_tasks:
     # Include vars only for roles that use SSL certificates
     - name: Include certbot role vars  # noqa: run-once
@@ -39,69 +57,41 @@
       failed_when: false
       tags: [always]
   tasks:
-    - name: Run vpnserver certbot tasks
-      ansible.builtin.include_role:
-        name: vpnserver
-        tasks_from: certbot.yml
-      when:
-        - inventory_hostname in groups['vpnserver_role'] | default([])
-        - inventory_hostname != 'ru2'  # у ru2 свой блок ниже: systemd-nginx и /server/certbot
-      tags: [certbot, vpnserver]
-
-    - name: Run subnginx3xui certbot tasks
-      ansible.builtin.include_role:
-        name: subnginx3xui
-        tasks_from: certbot.yml
-      when: inventory_hostname in groups['subnginx3xui_role'] | default([])
-      tags: [certbot, subnginx3xui]
-
-    - name: Run untilwall certbot tasks
-      ansible.builtin.include_role:
-        name: untilwall
-        tasks_from: certbot.yml
-      when: inventory_hostname in groups['untilwall_role'] | default([])
-      tags: [certbot, untilwall]
-
-    - name: Run semaphore certbot tasks
-      ansible.builtin.include_role:
-        name: semaphore
-        tasks_from: certbot.yml
-      when: inventory_hostname in groups['semaphore_role'] | default([])
-      tags: [certbot, semaphore]
-
-    - name: Run lampa certbot tasks
-      ansible.builtin.include_role:
-        name: lampa
-        tasks_from: certbot.yml
-      when: inventory_hostname in groups['lampa_role'] | default([])
-      tags: [certbot, lampa]
-
-    - name: Run trackertop certbot tasks
-      ansible.builtin.include_role:
-        name: trackertop
-        tasks_from: certbot.yml
-      when: inventory_hostname in groups['trackertop_role'] | default([])
-      tags: [certbot, trackertop]
-
-    - name: Run vdl certbot tasks
-      ansible.builtin.include_role:
-        name: vdl
-        tasks_from: certbot.yml
-      when: inventory_hostname in groups['vdl_role'] | default([])
-      tags: [certbot, vdl]
+    - name: Renew the certificates of every role installed on this host
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/certbot-role.yml"
+      loop: "{{ certbot_roles }}"
+      loop_control:
+        loop_var: certbot_role
+      tags: [certbot]
 
     # ru2: веб-хост (ru2-jwt + прокси /plex/), certbot standalone c
     # остановкой systemd-nginx; сертификат живёт в /server/certbot
-    # (выпущен вручную до ансибла, путь сохранён)
-    - name: Run ru2 certbot tasks
-      ansible.builtin.include_role:
-        name: common
-        tasks_from: certbot.yml
-      vars:
-        common_domain_name: "ru2.0x3654.com"
-        common_cert_path: "/server/certbot"
-        common_up_handler_name: "Reload nginx"
-        common_down_handler_name: "Reload nginx"
-        common_telegram_notify_enabled: false
+    # (выпущен вручную до ансибла, путь сохранён). Вне цикла: у этого
+    # сертификата нет роли-владельца.
+    - name: ru2 web certificate
       when: inventory_hostname == 'ru2'
       tags: [certbot, ru2]
+      block:
+        - name: Run ru2 certbot tasks
+          ansible.builtin.include_role:
+            name: common
+            tasks_from: certbot.yml
+          vars:
+            common_domain_name: "ru2.0x3654.com"
+            common_cert_path: "/server/certbot"
+            common_up_handler_name: "Reload nginx"
+            common_down_handler_name: "Reload nginx"
+            common_telegram_notify_enabled: false
+
+      rescue:
+        - name: Record the failure and continue
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/certbot-failed.yml"
+          vars:
+            certbot_item: ru2-web
+
+    # Only now: every item got its attempt, so the failure list is complete
+    - name: Fail the run if any item failed
+      ansible.builtin.fail:
+        msg: "certbot failed for: {{ certbot_failed | join(', ') }}"
+      when: certbot_failed | default([]) | length > 0
+      tags: [certbot]
