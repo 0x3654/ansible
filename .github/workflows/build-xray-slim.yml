@@ -58,88 +58,157 @@ jobs:
           echo "size: $SIZE bytes"
           [ "$SIZE" -lt 100000000 ] || { echo "FAIL: too fat"; exit 1; }
 
-      # 3. full test: render the REAL production config template, boot it,
-      #    and drive a real vless+xhttp+reality client through the tunnel
-      - name: Test - production config boots and tunnels e2e
+      # 3. full test of the production scheme: an EXIT host and an ENTRY-only
+      #    host, both rendered from the REAL role template, chained
+      #    client -> entry -> exit -> internet. Clients are built from the
+      #    subscription links the role publishes, so the links are tested too.
+      - name: Test - production entry/exit scheme tunnels e2e
         id: e2e
         run: |
           python3 -m pip install --quiet jinja2
 
-          KEYS=$(docker run --rm --entrypoint /usr/local/bin/xray xray-slim:ci x25519)
+          # two independent reality key pairs: one per host, as the role generates
+          KEYS_EXIT=$(docker run --rm --entrypoint /usr/local/bin/xray xray-slim:ci x25519)
+          KEYS_ENTRY=$(docker run --rm --entrypoint /usr/local/bin/xray xray-slim:ci x25519)
           # 26.x labels: "PrivateKey: …" / "Password (PublicKey): …" - strip
           # everything up to the first ": " (parens break charset classes)
-          export PRIV=$(echo "$KEYS" | sed -n 1p | sed 's/^[^:]*: //')
-          export PUB=$(echo "$KEYS" | sed -n 2p | sed 's/^[^:]*: //')
+          export PRIV_EXIT=$(echo "$KEYS_EXIT" | sed -n 1p | sed 's/^[^:]*: //')
+          export PUB_EXIT=$(echo "$KEYS_EXIT" | sed -n 2p | sed 's/^[^:]*: //')
+          export PRIV_ENTRY=$(echo "$KEYS_ENTRY" | sed -n 1p | sed 's/^[^:]*: //')
+          export PUB_ENTRY=$(echo "$KEYS_ENTRY" | sed -n 2p | sed 's/^[^:]*: //')
 
           python - <<'EOF'
-          import jinja2, json
-          tpl = jinja2.Environment(
+          import json, os
+          from urllib.parse import urlsplit, parse_qs, unquote
+          import jinja2
+
+          # ansible filters used by the templates (jinja2 alone lacks them)
+          env = jinja2.Environment(
               loader=jinja2.FileSystemLoader('roles/vpnserver/templates'),
               undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
-          server = tpl.get_template('xray/config.json.j2').render(
-              domain_name='api.ipify.org',
-              vpnserver_xray_listen_port=18443,
-              vpnserver_reality_server_name='api.ipify.org',
-              vpnserver_reality_target='api.ipify.org:443',
-              # mirrors a production entry host: the template renders only
-              # when vpnserver_entry.xray exists (tasks/xray.yml), and
-              # StrictUndefined fails on vpnserver_entry.xray.chains before
-              # `| default([])` is reached - new template keys go here too
-              vpnserver_entry={'server_info': {'location': 'ci'}, 'xray': {'chains': []}},
-              vpnserver_x={'client_id': 'WAS-REMOVED-FROM-HISTORY',
-                           'inbound_port': 18443,
-                           'reality_server_name': 'api.ipify.org',
-                           'reality_target': 'api.ipify.org:443',
-                           'reality_private_key': __import__('os').environ['PRIV'],
-                           'reality_public_key': __import__('os').environ['PUB'],
-                           'reality_short_ids': ['cd']})
-          json.loads(server)
-          open('server.json', 'w').write(server)
-          client = {
-            "log": {"loglevel": "warning"},
-            "inbounds": [{"listen": "0.0.0.0", "port": 1080, "protocol": "socks",
-                          "settings": {"auth": "noauth", "udp": False}}],
-            "outbounds": [{
-              "protocol": "vless",
-              "settings": {"vnext": [{"address": "xray-srv", "port": 18443,
-                "users": [{"id": "WAS-REMOVED-FROM-HISTORY", "encryption": "none"}]}]},
-              "streamSettings": {
-                "network": "xhttp",
-                "xhttpSettings": {"path": "/", "mode": "auto"},
-                "security": "reality",
-                "realitySettings": {"serverName": "api.ipify.org", "fingerprint": "chrome",
-                                    "publicKey": __import__('os').environ['PUB'],
-                                    "shortId": "cd"}}},
-            {"protocol": "freedom", "tag": "direct"}]}
-          open('client.json', 'w').write(json.dumps(client))
-          print('configs rendered from the production template')
+          env.filters['bool'] = lambda v: (str(v).lower() in ('yes', 'on', '1', 'true')) if isinstance(v, str) else bool(v)
+
+          SNI = 'api.ipify.org'          # reality target cert must cover the SNI
+          exit_x = {'client_id': 'WAS-REMOVED-FROM-HISTORY', 'inbound_port': 18443,
+                    'reality_server_name': SNI, 'reality_target': SNI + ':443',
+                    'reality_private_key': os.environ['PRIV_EXIT'],
+                    'reality_public_key': os.environ['PUB_EXIT'],
+                    'reality_short_ids': ['cd']}
+          chain = {'name': 'ci-exit(nl)', 'port': 18444, 'uuid': '0d5f1f3e-1111-4222-8333-444455556666',
+                   'exit': 'xray-exit'}
+          exit_entry = {'server_info': {'location': 'ci-exit'}, 'xray': dict(exit_x, chains=[])}
+          entry_entry = {'server_info': {'location': 'ci-entry'},
+                         'xray': {'client_id': '99999999-8888-4777-9666-555544443333',
+                                  'inbound_port': 18443,
+                                  'reality_server_name': SNI, 'reality_target': SNI + ':443',
+                                  'reality_private_key': os.environ['PRIV_ENTRY'],
+                                  'reality_public_key': os.environ['PUB_ENTRY'],
+                                  'reality_short_ids': ['ab'], 'chains': [chain]}}
+          servers = {'xray-exit': exit_entry, 'xray-entry': entry_entry}
+
+          def render(host, entry_only):
+              return json.loads(env.get_template('xray/config.json.j2').render(
+                  domain_name=host, city='ci', vpnserver_entry=servers[host], vpnserver_x=servers[host]['xray'],
+                  three_ui_servers=servers, vpnserver_entry_only=entry_only,
+                  vpnserver_xray_listen_port=18443, vpnserver_reality_server_name=SNI,
+                  vpnserver_reality_target=SNI + ':443'))
+
+          def links(host, entry_only):
+              out = env.get_template('xray/sub-links.j2').render(
+                  domain_name=host, city='ci', vpnserver_entry=servers[host], vpnserver_x=servers[host]['xray'],
+                  three_ui_servers=servers, vpnserver_entry_only=entry_only,
+                  vpnserver_xray_listen_port=18443, vpnserver_xray_default_client_port=18443,
+                  vpnserver_reality_server_name=SNI)
+              return [l for l in out.split('\n') if l]
+
+          def fail(msg):
+              raise SystemExit('FAIL: ' + msg)
+
+          # --- exit host: direct inbound, egresses by itself
+          exit_cfg = render('xray-exit', False)
+          if [i['port'] for i in exit_cfg['inbounds']] != [18443]: fail('exit: expected only the direct inbound on 18443')
+          if [o.get('tag') or o['protocol'] for o in exit_cfg['outbounds']] != ['freedom', 'blocked']: fail('exit: outbounds')
+          # --- entry-only host: chain inbound only, never egresses by itself
+          entry_cfg = render('xray-entry', True)
+          if [i['port'] for i in entry_cfg['inbounds']] != [18444]: fail('entry-only host must carry the chain inbound alone, got ' + str([i['port'] for i in entry_cfg['inbounds']]))
+          outs = [o.get('tag') or o['protocol'] for o in entry_cfg['outbounds']]
+          if 'freedom' in outs: fail('entry-only host must not have a freedom outbound')
+          if outs != ['blocked', 'via-ci-exit(nl)']: fail('entry: default route must be blackhole, then the chain: ' + str(outs))
+          routed = [(r.get('inboundTag'), r.get('outboundTag')) for r in entry_cfg['routing']['rules'] if r.get('inboundTag')]
+          if routed != [(['chain-ci-exit(nl)'], 'via-ci-exit(nl)')]: fail('entry: chain routing rule missing: ' + str(routed))
+          via = entry_cfg['outbounds'][1]
+          v = via['settings']['vnext'][0]
+          if (v['address'], v['port'], v['users'][0]['id']) != ('xray-exit', 18443, exit_x['client_id']): fail('entry: chain must dial the exit with the exit material')
+          # --- subscription links the role publishes
+          exit_links, entry_links = links('xray-exit', False), links('xray-entry', True)
+          if len(exit_links) != 1 or len(entry_links) != 1: fail('expected exactly one published link per host')
+          def checked(link, host, port, uuid, pbk):
+              u, q = urlsplit(link), parse_qs(urlsplit(link).query)
+              if (u.scheme, u.username, u.hostname, u.port) != ('vless', uuid, host, port):
+                  fail('link host/port/uuid: ' + link)
+              if q.get('pbk') != [pbk] or q.get('sni') != [SNI] or q.get('security') != ['reality'] or q.get('type') != ['xhttp']:
+                  fail('link reality parameters: ' + link)
+              return u, q
+          ue, qe = checked(exit_links[0], 'xray-exit', 18443, exit_x['client_id'], os.environ['PUB_EXIT'])
+          un, qn = checked(entry_links[0], 'xray-entry', 18444, chain['uuid'], os.environ['PUB_ENTRY'])
+
+          def client(u, q):
+              return {"log": {"loglevel": "warning"},
+                      "inbounds": [{"listen": "0.0.0.0", "port": 1080, "protocol": "socks",
+                                    "settings": {"auth": "noauth", "udp": False}}],
+                      "outbounds": [{"protocol": "vless",
+                                     "settings": {"vnext": [{"address": u.hostname, "port": u.port,
+                                                            "users": [{"id": u.username, "encryption": "none"}]}]},
+                                     "streamSettings": {"network": q['type'][0],
+                                                        "xhttpSettings": {"path": unquote(q['path'][0]), "mode": q['mode'][0]},
+                                                        "security": "reality",
+                                                        "realitySettings": {"serverName": q['sni'][0], "fingerprint": q['fp'][0],
+                                                                            "publicKey": q['pbk'][0], "shortId": q['sid'][0]}}}]}
+              # no freedom outbound on purpose: if the tunnel is broken, curl fails
+
+          # info loglevel on the servers (test-only tweak) to prove the path entry -> exit
+          exit_cfg['log']['loglevel'] = 'info'
+          entry_cfg['log']['loglevel'] = 'info'
+          for name, data in (('exit.json', exit_cfg), ('entry.json', entry_cfg),
+                             ('client-direct.json', client(ue, qe)), ('client-chain.json', client(un, qn))):
+              open(name, 'w').write(json.dumps(data))
+          print('rendered from the production template: exit host, entry-only host, 2 clients from the published links')
           EOF
 
           docker network create ci-net
-          docker run -d --name xray-srv --network ci-net \
-            -v "$PWD/server.json":/etc/xray/config.json:ro xray-slim:ci
-          docker run -d --name xray-cli --network ci-net \
-            -v "$PWD/client.json":/etc/xray/config.json:ro \
+          docker run -d --name xray-exit --network ci-net -v "$PWD/exit.json:/etc/xray/config.json:ro" xray-slim:ci
+          docker run -d --name xray-entry --network ci-net -v "$PWD/entry.json:/etc/xray/config.json:ro" xray-slim:ci
+          docker run -d --name xray-cli-direct --network ci-net -v "$PWD/client-direct.json:/etc/xray/config.json:ro" \
+            ghcr.io/xtls/xray-core:latest run -c /etc/xray/config.json
+          docker run -d --name xray-cli-chain --network ci-net -v "$PWD/client-chain.json:/etc/xray/config.json:ro" \
             ghcr.io/xtls/xray-core:latest run -c /etc/xray/config.json
           sleep 4
-          docker logs xray-srv 2>&1 | grep -q started || { echo "FAIL: server did not start"; docker logs xray-srv; exit 1; }
-          docker logs xray-cli 2>&1 | grep -q started || { echo "FAIL: client did not start"; docker logs xray-cli; exit 1; }
-          docker run --rm --network ci-net alpine:3.21 nc -z -w 3 xray-srv 18443 || { echo "FAIL: port not listening"; exit 1; }
-
-          for i in 1 2 3; do
-            IP=$(docker run --rm --network ci-net curlimages/curl:8.11.1 \
-              -sS -m 15 --socks5-hostname xray-cli:1080 https://api.ipify.org 2>/tmp/curl.err) && [ -n "$IP" ] && break
-            echo "attempt $i failed: $(cat /tmp/curl.err)"; sleep 3
+          for c in xray-exit xray-entry xray-cli-direct xray-cli-chain; do
+            docker logs $c 2>&1 | grep -q started || { echo "FAIL: $c did not start"; docker logs $c; exit 1; }
           done
-          [ -n "$IP" ] || {
-            echo "FAIL: no egress through the tunnel"
-            echo "--- client log:"; docker logs xray-cli 2>&1 | tail -10
-            echo "--- server log:"; docker logs xray-srv 2>&1 | tail -10
-            echo "--- direct internet sanity:"
-            docker run --rm --network ci-net curlimages/curl:8.11.1 -sS -m 10 -o /dev/null -w 'direct api.ipify.org: %{http_code}\n' https://api.ipify.org || true
-            exit 1
+          # listeners: the exit serves its inbound, the entry serves the chain port and NOT the direct one
+          docker run --rm --network ci-net alpine:3.21 nc -z -w 3 xray-exit 18443 || { echo "FAIL: exit inbound not listening"; exit 1; }
+          docker run --rm --network ci-net alpine:3.21 nc -z -w 3 xray-entry 18444 || { echo "FAIL: entry chain port not listening"; exit 1; }
+          docker run --rm --network ci-net alpine:3.21 nc -z -w 3 xray-entry 18443 && { echo "FAIL: entry-only host exposes a direct inbound"; exit 1; }
+
+          egress() {  # $1 = socks host
+            for i in 1 2 3; do
+              IP=$(docker run --rm --network ci-net curlimages/curl:8.11.1 -sS -m 15 --socks5-hostname "$1:1080" https://api.ipify.org 2>/tmp/curl.err) && [ -n "$IP" ] && { echo "$IP"; return 0; }
+              echo "attempt $i via $1 failed: $(cat /tmp/curl.err)"; sleep 3
+            done
+            return 1
           }
-          echo "ok: e2e tunnel works, egress IP: $IP"
+          IP_DIRECT=$(egress xray-cli-direct) || { echo "FAIL: no egress through the exit host"; }
+          IP_CHAIN=$(egress xray-cli-chain) || { echo "FAIL: no egress through the entry -> exit chain"; }
+          if [ -z "$IP_DIRECT" ] || [ -z "$IP_CHAIN" ]; then
+            for c in xray-entry xray-exit xray-cli-chain xray-cli-direct; do echo "--- $c log:"; docker logs $c 2>&1 | tail -8; done
+            docker run --rm --network ci-net curlimages/curl:8.11.1 -sS -m 10 -o /dev/null -w 'direct internet sanity, api.ipify.org: %{http_code}\n' https://api.ipify.org || true
+            exit 1
+          fi
+          # the chain request really traversed entry -> exit (access log, email = profile name)
+          docker logs xray-entry 2>&1 | grep "accepted" | grep -q "ci-exit(nl)" || { echo "FAIL: the entry did not accept the chain client"; docker logs xray-entry 2>&1 | tail -10; exit 1; }
+          docker logs xray-exit 2>&1 | grep "accepted" | grep -q "api.ipify.org" || { echo "FAIL: the exit saw no traffic from the entry"; docker logs xray-exit 2>&1 | tail -10; exit 1; }
+          echo "ok: exit host egress IP: $IP_DIRECT; entry -> exit chain egress IP: $IP_CHAIN"
 
           # core version of the built image - rollback tag + notify text
           VER=$(docker run --rm --entrypoint /usr/local/bin/xray xray-slim:ci version | sed -n 1p | awk '{print $2}')
@@ -147,9 +216,9 @@ jobs:
           echo "core_version=$VER" >> "$GITHUB_OUTPUT"
           echo "ok: core version $VER"
 
-          docker rm -f xray-srv xray-cli >/dev/null
+          docker rm -f xray-exit xray-entry xray-cli-direct xray-cli-chain >/dev/null
           docker network rm ci-net >/dev/null
-          rm -f server.json client.json
+          rm -f exit.json entry.json client-direct.json client-chain.json
 
       # 4. scheduled runs must not republish an already shipped version:
       #    builds are not reproducible, a same-version push would move
