@@ -1,6 +1,9 @@
+{% set entry_only = vpnserver_entry_only | default(false) | bool -%}
+{% set chains = vpnserver_entry.xray.chains | default([]) -%}
 {
   "log": { "loglevel": "warning" },
   "inbounds": [
+{% if not entry_only %}
     {
       "tag": "inbound-{{ vpnserver_x.inbound_port | default(vpnserver_xray_listen_port) }}",
       "listen": "0.0.0.0",
@@ -33,7 +36,9 @@
         "enabled": true,
         "destOverride": ["http", "tls"]
       }
-    }{% for ch in vpnserver_entry.xray.chains | default([]) %},
+    }{{ "," if chains | length > 0 else "" }}
+{% endif %}
+{% for ch in chains %}
     {
       "tag": "chain-{{ ch.name }}",
       "listen": "0.0.0.0",
@@ -66,11 +71,14 @@
         "enabled": true,
         "destOverride": ["http", "tls"]
       }
-    }{% endfor %}
+    }{{ "" if loop.last else "," }}
+{% endfor %}
   ],
   "outbounds": [
+{% if not entry_only %}
     { "protocol": "freedom", "settings": {} },
-    { "tag": "blocked", "protocol": "blackhole", "settings": {} }{% for ch in vpnserver_entry.xray.chains | default([]) %}{% set ex = three_ui_servers[ch.exit].xray %},
+{% endif %}
+    { "tag": "blocked", "protocol": "blackhole", "settings": {} }{% for ch in chains %}{% set ex = three_ui_servers[ch.exit].xray %},
     {
       "tag": "via-{{ ch.name }}",
       "protocol": "vless",
@@ -100,7 +108,7 @@
     "domainStrategy": "AsIs",
     "rules": [
       { "type": "field", "outboundTag": "blocked", "protocol": ["bittorrent"] },
-      { "type": "field", "outboundTag": "blocked", "ip": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7"] }{% for ch in vpnserver_entry.xray.chains | default([]) %},
+      { "type": "field", "outboundTag": "blocked", "ip": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8", "::1/128", "fc00::/7"] }{% for ch in chains %},
       { "type": "field", "inboundTag": ["chain-{{ ch.name }}"], "outboundTag": "via-{{ ch.name }}" }{% endfor %}
     ]
   }

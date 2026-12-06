@@ -7,9 +7,8 @@
   ansible.builtin.import_tasks: certbot.yml
   tags: [certbot]
 
-# xray converge runs BEFORE filescopy: filescopy flushes its compose-up
-# handler right after the rsync, so configs must already exist on a
-# first deploy (fresh hosts have nothing to compose up from otherwise)
+# xray converge runs BEFORE filescopy: configs must exist before the compose
+# files are synced and the stack is brought up
 - name: Import xray tasks
   ansible.builtin.import_tasks: xray.yml
   tags: [xray]
@@ -17,6 +16,10 @@
 - name: Import file copy tasks
   ansible.builtin.import_tasks: filescopy.yml
   tags: [filescopy]
+
+- name: Bring the stack up and verify xray is running
+  ansible.builtin.import_tasks: converge.yml
+  tags: [xray, converge]
 
 - name: Import fail2ban tasks
   ansible.builtin.import_tasks: fail2ban.yml
@@ -33,3 +36,25 @@
 - name: Import firewall tasks
   ansible.builtin.import_tasks: firewall.yml
   tags: [firewall]
+
+# Explicit reload at the very end: nginx is installed by the gateway/door
+# tasks above, and every vhost and drop-in of this role must be live when
+# the role ends - without depending on a handler firing.
+- name: Apply the nginx configuration
+  tags: [always]
+  block:
+    - name: Is nginx installed
+      ansible.builtin.stat:
+        path: /usr/sbin/nginx
+      register: vpnserver_nginx_binary
+
+    - name: Validate nginx configuration
+      ansible.builtin.command: nginx -t
+      when: vpnserver_nginx_binary.stat.exists
+      changed_when: false
+
+    - name: Reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+      when: vpnserver_nginx_binary.stat.exists

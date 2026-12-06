@@ -23,10 +23,23 @@ force_repo_update: true  # noqa: var-naming[no-role-prefix]
 folder_user: "{{ ansible_role_name | basename }}"  # noqa: var-naming[no-role-prefix]
 pwd: "/server"  # noqa: var-naming[no-role-prefix]
 path: "{{ pwd }}/vpnserver"  # noqa: var-naming[no-role-prefix]
-# Эталонный каталог на moro для transient-фрагментов (генерация нового сервера);
-# постоянное хранение конфигов 3x-ui — vault-словарь three_ui_servers
-# в group_vars/vps/secrets.yml
+# Config storage: the vault dict three_ui_servers in
+# inventory/group_vars/vps/secrets.yml (inventory submodule), loaded before
+# the play starts. The role never decrypts or edits it: a first deploy only
+# drops a fragment into this gitignored dir on the reference machine (moro);
+# the fragment is merged into the dict and pushed by hand afterwards.
 vpnserver_configs_dir: /Users/m/code/ansible/configs
+
+# Roles (2026-12): an ENTRY host carries only chain inbounds and never
+# egresses by itself, so applications never report its address and it stays
+# clean; EXIT hosts are disposable. Both are host_vars settings:
+#   vpnserver_entry_only: true
+#   vpnserver_chain_exits:            # recipe for the first deploy only
+#     - { name: "🇪🇸Madrid(nl)", port: 8444, exit: es.0x3654.com }
+# The role turns the recipe into xray.chains in the vault entry (adding a
+# client UUID per chain); later runs converge from the entry alone.
+vpnserver_entry_only: false
+vpnserver_chain_exits: []
 vpnserver_cert_path: "{{ pwd }}/certbot"
 vpnserver_fail2ban_path: "{{ path }}/fail2ban"
 

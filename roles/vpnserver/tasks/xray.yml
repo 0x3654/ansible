@@ -1,15 +1,22 @@
 ---
 # Pure xray backend: config.json + static subscription rendered from the
-# vault dict (three_ui_servers). Same principles as the panel flow had:
-# a new host gets generated values registered into the dict once, an
-# existing host converges from stored values on every run. The dict format
-# is unchanged; xray material lives in an additive `xray:` section.
+# vault dict (three_ui_servers). A NEW host gets its values generated here on
+# the first deploy (UUIDs, Reality keys, ports, chains), deploys with them in
+# the same run and leaves them as a fragment file for the reference machine;
+# every later run converges from the dict. The role never touches the vault
+# or git: the fragment is merged into the dict and pushed by hand.
+#
+# Roles: an entry host (vpnserver_entry_only, a host_vars flag) carries only
+# chain inbounds and never egresses by itself; exit hosts are disposable.
 - name: Pure xray backend
   tags: [xray]
   block:
     - name: Load vault entry for this host
       ansible.builtin.set_fact:
         vpnserver_entry: "{{ three_ui_servers[domain_name] | default({}) }}"
+        # a stable flag: a block's `when` is re-evaluated before every task
+        # inside it, and assembling the entry fills vpnserver_entry itself
+        vpnserver_is_new: "{{ three_ui_servers[domain_name] | default({}) | length == 0 }}"
       no_log: true
 
     - name: Refuse half-migrated hosts (keys still live in the panel sqlite only)
@@ -17,13 +24,22 @@
       when: vpnserver_entry | length > 0 and vpnserver_entry.xray is not defined
       ansible.builtin.fail:
         msg: >-
-          {{ domain_name }} has no `xray:` section in three_ui_servers.
-          The panel DBs are gone (fleet cutover 2026-11-23); restore the
-          material from git history or fill the section by hand, then
-          re-run. New hosts get it generated automatically.
+          {{ domain_name }} has an entry in three_ui_servers without an
+          `xray:` section. The panel DBs are gone (fleet cutover 2026-11-23);
+          restore the material from git history or fill the section by hand,
+          then re-run. Hosts without any entry get it generated here.
+
+    - name: Refuse an entry host without a chain recipe
+      # nothing to listen on, and a "direct" fallback would turn the entry
+      # into an exit
+      when: vpnserver_entry_only | default(false) | bool and vpnserver_chain_exits | default([]) | length == 0
+      ansible.builtin.fail:
+        msg: >-
+          {{ domain_name }} is vpnserver_entry_only but defines no
+          vpnserver_chain_exits (host_vars): an entry needs at least one chain.
 
     - name: First deploy of a new server
-      when: vpnserver_entry | length == 0
+      when: vpnserver_is_new | default(false) | bool
       block:
         - name: Generate subscription values
           ansible.builtin.set_fact:
@@ -32,26 +48,29 @@
             vpnserver_sub_json_path: "{{ lookup('password', '/dev/null chars=ascii_lowercase,digits length=8') }}"
             vpnserver_sub_id: "{{ lookup('password', '/dev/null chars=ascii_lowercase,digits length=16') }}"
 
-        - name: Generate client UUID
+        - name: Refuse chain names that cannot be stored
+          # names travel through JSON and subscription links
+          ansible.builtin.assert:
+            that:
+              - vpnserver_chain_exits | default([]) | map(attribute='name') | select('search', '"') | list | length == 0
+              - vpnserver_chain_exits | default([]) | map(attribute='name') | select('search', '\\\\') | list | length == 0
+            fail_msg: "vpnserver_chain_exits names must not contain quotes or backslashes"
+          no_log: true
+
+        - name: Generate the client UUID
           ansible.builtin.shell: |
-            set -o pipefail
+            set -euo pipefail
             printf "%08x-%04x-%04x-%04x-%012x" \
-              $((0x$(openssl rand -hex 4))) \
-              $((0x$(openssl rand -hex 2))) \
-              $((0x$(openssl rand -hex 2))) \
-              $((0x$(openssl rand -hex 2))) \
+              $((0x$(openssl rand -hex 4))) $((0x$(openssl rand -hex 2))) \
+              $((0x$(openssl rand -hex 2))) $((0x$(openssl rand -hex 2))) \
               $((0x$(openssl rand -hex 6)))
           args:
             executable: /bin/bash
           register: vpnserver_client_id_result
           changed_when: false
 
-        - name: Set client ID fact
-          ansible.builtin.set_fact:
-            vpnserver_client_id: "{{ vpnserver_client_id_result.stdout }}"
-
         - name: Generate Reality X25519 key pair
-          # same digest-pinned image as the service; a fresh host pulls it here
+          # the image the service will run; a fresh host pulls it here
           ansible.builtin.shell: docker run --rm {{ vpnserver_xray_image }} x25519
           register: vpnserver_keygen_result
           changed_when: false
@@ -67,142 +86,206 @@
 
         - name: Generate Reality short ids
           ansible.builtin.shell: |
-            set -o pipefail
-            lengths=(2 4 6 8 10 12 14 16)
-            for len in "${lengths[@]}"; do
-              openssl rand -hex $((len/2))
+            set -euo pipefail
+            for len in 2 4 6 8 10 12 14 16; do
+              openssl rand -hex $((len / 2))
             done
           args:
             executable: /bin/bash
           register: vpnserver_short_ids_result
           changed_when: false
 
-        - name: Set short ids list fact
+        - name: Set the short ids list fact
           ansible.builtin.set_fact:
             vpnserver_reality_short_ids_list: "{{ vpnserver_short_ids_result.stdout_lines }}"
 
-        - name: Render fragment for vault registration
+        - name: Generate the chains as JSON (one client UUID per chain)
+          # JSON from the shell, parsed into a real list: a set_fact built
+          # with for-loops yields a string that templates iterate by char
+          ansible.builtin.shell: |
+            set -euo pipefail
+            newuuid() {
+              printf "%08x-%04x-%04x-%04x-%012x" \
+                $((0x$(openssl rand -hex 4))) $((0x$(openssl rand -hex 2))) \
+                $((0x$(openssl rand -hex 2))) $((0x$(openssl rand -hex 2))) \
+                $((0x$(openssl rand -hex 6)))
+            }
+            printf '['
+            sep=''
+            {% for ch in vpnserver_chain_exits | default([]) %}
+            printf '%s{"name":"{{ ch.name }}","port":{{ ch.port }},"uuid":"%s","exit":"{{ ch.exit }}"}' "$sep" "$(newuuid)"
+            sep=','
+            {% endfor %}
+            printf ']'
+          args:
+            executable: /bin/bash
+          register: vpnserver_chains_json
+          changed_when: false
+
+        - name: Set the chains fact
+          ansible.builtin.set_fact:
+            vpnserver_new_chains: "{{ vpnserver_chains_json.stdout | from_json }}"
+          no_log: true
+
+        - name: Assemble the new vault entry
+          ansible.builtin.set_fact:
+            vpnserver_entry: >-
+              {{ {'domain_name': domain_name,
+                  'filename': 'xray_' ~ domain_name ~ '.yml',
+                  'server_info': {'location': city},
+                  'subscription': {
+                      'suburl': 'https://' ~ domain_name ~ ':' ~ vpnserver_sub_port ~ '/' ~ vpnserver_sub_path ~ '/',
+                      'suburlid': 'https://' ~ domain_name ~ ':' ~ vpnserver_sub_port ~ '/' ~ vpnserver_sub_path ~ '/' ~ vpnserver_sub_id,
+                      'subJsonPath': vpnserver_sub_json_path},
+                  'xray': {
+                      'client_id': vpnserver_client_id_result.stdout,
+                      'sub_id': vpnserver_sub_id,
+                      'inbound_port': vpnserver_xray_listen_port | int,
+                      'client_port': vpnserver_xray_default_client_port | int,
+                      'reality_server_name': vpnserver_reality_server_name,
+                      'reality_target': vpnserver_reality_target,
+                      'reality_private_key': vpnserver_reality_private_key,
+                      'reality_public_key': vpnserver_reality_public_key,
+                      'reality_short_ids': vpnserver_reality_short_ids_list,
+                      'chains': vpnserver_new_chains}} }}
+          no_log: true
+
+        - name: Render the entry as a fragment for the vault dict
+          # The ONLY output of a first deploy: a file on the reference
+          # machine. It is merged into inventory/group_vars/vps/secrets.yml
+          # by hand after the run (scripts/add_3xui_server.py), then pushed.
+          # The role itself never touches the vault or git, and a limited
+          # run (delegate host outside --limit) simply leaves no fragment.
           ansible.builtin.template:
             src: xray-server.yml.j2
-            dest: "{{ vpnserver_configs_dir }}/new-xray-fragment.yml"
+            dest: "{{ vpnserver_configs_dir }}/new-{{ inventory_hostname }}-fragment.yml"
             mode: "0600"
           delegate_to: moro
 
-        - name: Register new server in the vault dict
-          # NOTE: the script commits and pushes ansible MAIN (and bumps the
-          # inventory submodule pin) - run first deploys of new servers from
-          # main, never from a dev branch
-          ansible.builtin.command:
-            cmd: "python3 /Users/m/code/ansible/scripts/add_3xui_server.py {{ domain_name }} {{ vpnserver_configs_dir }}/new-xray-fragment.yml"
-            chdir: /Users/m/code/ansible
-          delegate_to: moro
-          changed_when: true
-
-        - name: Reload entry after registration
+        - name: Make the fresh entry visible to the other roles in this run
+          # deliberate override of the group variable (set_fact outranks it):
+          # the subscription role reads it later in the same play
           ansible.builtin.set_fact:
-            vpnserver_entry: "{{ three_ui_servers[domain_name] | default({}) }}"
+            three_ui_servers: "{{ three_ui_servers | default({}) | combine({domain_name: vpnserver_entry}) }}"  # noqa: var-naming[no-role-prefix]
           no_log: true
 
-    - name: Converge from the vault dict
-      when: vpnserver_entry.xray is defined
-      block:
-        - name: Extract xray and subscription values
-          # subscription convention: suburl = base URL for the aggregator,
-          # suburlid = the client-facing link (own address for some hosts,
-          # e.g. ru2 lives outside the aggregator on purpose). Legacy
-          # entries (ae) keep the full link inside suburl with no suburlid,
-          # so the sub_id chain tolerates all three shapes.
-          ansible.builtin.set_fact:
-            vpnserver_x: "{{ vpnserver_entry.xray }}"
-            vpnserver_sub_port: "{{ vpnserver_entry.subscription.suburl | regex_search(':(\\d+)/', '\\1') | first }}"
-            vpnserver_sub_path: "{{ vpnserver_entry.subscription.suburl | regex_search('https://[^:]+:\\d+/([^/]+)/', '\\1') | first }}"
-            vpnserver_sub_id: >-
-              {{ (vpnserver_entry.xray.sub_id | default(''))
-                 or (vpnserver_entry.subscription.suburlid | default('') | urlsplit('path') | basename)
-                 or (vpnserver_entry.subscription.suburl | urlsplit('path') | basename) }}
-          no_log: true
+    - name: Extract xray and subscription values
+      # subscription convention: suburl = base URL for the aggregator,
+      # suburlid = the client-facing link (own address for some hosts,
+      # e.g. ru2 lives outside the aggregator on purpose). Legacy
+      # entries (ae) keep the full link inside suburl with no suburlid,
+      # so the sub_id chain tolerates all three shapes.
+      ansible.builtin.set_fact:
+        vpnserver_x: "{{ vpnserver_entry.xray }}"
+        vpnserver_sub_port: "{{ vpnserver_entry.subscription.suburl | regex_search(':(\\d+)/', '\\1') | first }}"
+        vpnserver_sub_path: "{{ vpnserver_entry.subscription.suburl | regex_search('https://[^:]+:\\d+/([^/]+)/', '\\1') | first }}"
+        vpnserver_sub_id: >-
+          {{ (vpnserver_entry.xray.sub_id | default(''))
+             or (vpnserver_entry.subscription.suburlid | default('') | urlsplit('path') | basename)
+             or (vpnserver_entry.subscription.suburl | urlsplit('path') | basename) }}
+      no_log: true
 
-        - name: Refuse entries without a usable sub id
-          when: vpnserver_sub_id | length == 0
-          ansible.builtin.fail:
-            msg: >-
-              No sub id derivable for {{ domain_name }}: need xray.sub_id,
-              suburlid tail or a full-form suburl in three_ui_servers.
+    - name: Refuse entries without a usable sub id
+      when: vpnserver_sub_id | length == 0
+      ansible.builtin.fail:
+        msg: >-
+          No sub id derivable for {{ domain_name }}: need xray.sub_id,
+          suburlid tail or a full-form suburl in three_ui_servers.
 
-        - name: Ensure subscription webroot
-          ansible.builtin.file:
-            path: "{{ vpnserver_sub_webroot }}/{{ vpnserver_sub_path }}"
-            state: directory
-            mode: "0755"
+    - name: Ensure subscription webroot
+      ansible.builtin.file:
+        path: "{{ vpnserver_sub_webroot }}/{{ vpnserver_sub_path }}"
+        state: directory
+        mode: "0755"
 
-        - name: Render xray config
-          ansible.builtin.template:
-            src: xray/config.json.j2
-            dest: "{{ path }}/xray/config.json"
-            mode: "0640"
-          notify: Restart xray
+    - name: Ensure the xray config directory
+      ansible.builtin.file:
+        path: "{{ path }}/xray"
+        state: directory
+        mode: "0755"
 
-        - name: Render sub vhost for the host nginx
-          # serves the static subscription on the panel-era port/URL;
-          # the port is released by the legacy-container removal below,
-          # the reload lands via handler at play end
-          ansible.builtin.template:
-            src: xray/sub-vhost.conf.j2
-            dest: /etc/nginx/conf.d/vpnserver-sub.conf
-            mode: "0644"
-          notify: Reload nginx
+    - name: Render xray config
+      ansible.builtin.template:
+        src: xray/config.json.j2
+        dest: "{{ path }}/xray/config.json"
+        mode: "0640"
+      register: vpnserver_config_rendered
 
-        - name: Render subscription links
-          # main link + chain links (entry/exit separation profiles) in one
-          # base64 body. No trailing bytes after the base64: the aggregator's
-          # lua decoder is strict; newlines live INSIDE the encoded text.
-          ansible.builtin.copy:
-            dest: "{{ vpnserver_sub_webroot }}/{{ vpnserver_sub_path }}/{{ vpnserver_sub_id }}"
-            mode: "0644"
-            content: "{{ lookup('template', 'xray/sub-links.j2') | b64encode }}"
+    - name: Validate the rendered xray config
+      # a broken config would put the container in a restart loop
+      ansible.builtin.shell: >-
+        docker run --rm --group-add 0
+        -v "{{ path }}/xray/config.json:/etc/xray/config.json:ro"
+        {{ vpnserver_xray_image }} run -test -c /etc/xray/config.json
+      changed_when: false
 
-        - name: Remove the legacy 3x-ui container
-          # it still holds the old inbound (8443) and the panel sub listener
-          # (sub_port) in host network - the new stack cannot bind them.
-          # Data (x-ui.db) stays in ./3x-ui/db on the host; the panel
-          # rollback path lives in git history if ever needed again.
-          ansible.builtin.shell: |
-            set -o pipefail
-            if docker container inspect 3x-ui >/dev/null 2>&1; then
-              docker rm -f 3x-ui
-              echo removed
-            else
-              echo absent
-            fi
-          args:
-            executable: /bin/bash
-          register: vpnserver_legacy_panel
-          changed_when: "'removed' in vpnserver_legacy_panel.stdout"
+    - name: Ensure the nginx conf.d directory
+      # nginx itself is installed later by the gateway/door tasks; the
+      # subscription vhost has to be in place before the stack comes up
+      ansible.builtin.file:
+        path: /etc/nginx/conf.d
+        state: directory
+        mode: "0755"
 
-        - name: Remove the legacy sub container
-          # container-era artifact: it holds the sub port via docker-proxy,
-          # the host nginx vhost takes the port over (same URL)
-          ansible.builtin.shell: |
-            set -o pipefail
-            if docker container inspect vpnserver-sub >/dev/null 2>&1; then
-              docker rm -f vpnserver-sub
-              echo removed
-            else
-              echo absent
-            fi
-          args:
-            executable: /bin/bash
-          register: vpnserver_legacy_sub
-          changed_when: "'removed' in vpnserver_legacy_sub.stdout"
+    - name: Render sub vhost for the host nginx
+      # serves the static subscription on the panel-era port/URL;
+      # the port is released by the legacy-container removal below
+      ansible.builtin.template:
+        src: xray/sub-vhost.conf.j2
+        dest: /etc/nginx/conf.d/vpnserver-sub.conf
+        mode: "0644"
+      register: vpnserver_sub_vhost_rendered
 
-        - name: Clean container-era sub dir and env
-          ansible.builtin.file:
-            path: "{{ item }}"
-            state: absent
-          loop:
-            - "{{ path }}/sub"
-            - "{{ path }}/.env"
+    - name: Render subscription links
+      # direct link (exit hosts only) + chain links in one base64 body.
+      # No trailing bytes after the base64: the aggregator's lua decoder
+      # is strict; newlines live INSIDE the encoded text.
+      ansible.builtin.copy:
+        dest: "{{ vpnserver_sub_webroot }}/{{ vpnserver_sub_path }}/{{ vpnserver_sub_id }}"
+        mode: "0644"
+        content: "{{ lookup('template', 'xray/sub-links.j2') | b64encode }}"
 
-        # no explicit compose up here: filescopy's "docker up vpnserver"
-        # handler brings the stack up right after syncing the compose
-        # files, with all rendered artifacts already in place
+    - name: Remove the legacy 3x-ui container
+      # it still holds the old inbound (8443) and the panel sub listener
+      # (sub_port) in host network - the new stack cannot bind them.
+      # Data (x-ui.db) stays in ./3x-ui/db on the host; the panel
+      # rollback path lives in git history if ever needed again.
+      ansible.builtin.shell: |
+        set -o pipefail
+        if docker container inspect 3x-ui >/dev/null 2>&1; then
+          docker rm -f 3x-ui
+          echo removed
+        else
+          echo absent
+        fi
+      args:
+        executable: /bin/bash
+      register: vpnserver_legacy_panel
+      changed_when: "'removed' in vpnserver_legacy_panel.stdout"
+
+    - name: Remove the legacy sub container
+      # container-era artifact: it holds the sub port via docker-proxy,
+      # the host nginx vhost takes the port over (same URL)
+      ansible.builtin.shell: |
+        set -o pipefail
+        if docker container inspect vpnserver-sub >/dev/null 2>&1; then
+          docker rm -f vpnserver-sub
+          echo removed
+        else
+          echo absent
+        fi
+      args:
+        executable: /bin/bash
+      register: vpnserver_legacy_sub
+      changed_when: "'removed' in vpnserver_legacy_sub.stdout"
+
+    - name: Clean container-era sub dir and env
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ path }}/sub"
+        - "{{ path }}/.env"
+
+    # the stack is brought up and verified by converge.yml, right after
+    # filescopy syncs the compose files

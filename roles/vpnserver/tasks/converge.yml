@@ -1,0 +1,78 @@
+---
+# Bring the xray stack up and prove it is running. Deliberately explicit
+# instead of handlers: config.json is a bind mount, so `compose up` does not
+# recreate the container when only the config changed - a role must not
+# depend on a handler firing to apply its own change.
+- name: Converge the xray stack
+  tags: [xray, converge]
+  block:
+    - name: Bring the stack up
+      ansible.builtin.command: "{{ common_compose_command | default('docker compose') }} up -d"
+      args:
+        chdir: "{{ path }}"
+      register: vpnserver_compose_up
+      changed_when: >-
+        vpnserver_compose_up.stdout is search('Creating')
+        or vpnserver_compose_up.stdout is search('Recreating')
+        or vpnserver_compose_up.stdout is search('Starting')
+
+    - name: Restart xray when only its config changed
+      # a (re)created container already runs the new config
+      when:
+        - vpnserver_config_rendered.changed | default(false)
+        - not (vpnserver_compose_up.stdout is search('Container xray (Creating|Recreating)'))
+      ansible.builtin.command: docker restart xray
+      changed_when: true
+
+    - name: Give xray a moment to settle
+      ansible.builtin.command: sleep 4
+      changed_when: false
+
+    - name: Read the xray container state
+      # plain JSON: a --format string with {{…}} would be parsed as jinja
+      ansible.builtin.command: docker inspect xray
+      register: vpnserver_xray_inspect
+      changed_when: false
+      failed_when: false
+
+    - name: Sum up the container state
+      ansible.builtin.set_fact:
+        vpnserver_xray_state: "{{ (vpnserver_xray_inspect.stdout | from_json)[0].State.Status }} restarts={{ (vpnserver_xray_inspect.stdout | from_json)[0].RestartCount }}"
+      when: vpnserver_xray_inspect.rc == 0 and vpnserver_xray_inspect.stdout | length > 0
+      no_log: true
+
+    - name: Show the xray log when the container is not healthy
+      when: vpnserver_xray_state | default('missing') is not search('^running restarts=0$')
+      ansible.builtin.command: docker logs --tail 15 xray
+      register: vpnserver_xray_log
+      changed_when: false
+      failed_when: false
+
+    - name: Fail loudly when xray is not running
+      when: vpnserver_xray_state | default('missing') is not search('^running restarts=0$')
+      ansible.builtin.fail:
+        msg: >-
+          xray is not running on {{ domain_name }}:
+          {{ vpnserver_xray_state | default('no container') }}.
+          Config log tail:
+          {{ (vpnserver_xray_log.stderr_lines | default([]))[0:15] | join(' | ') }}
+
+    - name: Check the xray listeners
+      # the inbound port on exit hosts, chain ports on every host with chains
+      ansible.builtin.shell: |
+        set -o pipefail
+        want="{{ '' if vpnserver_entry_only | default(false) | bool else vpnserver_xray_listen_port }}{% for ch in vpnserver_entry.xray.chains | default([]) %} {{ ch.port }}{% endfor %}"
+        missing=""
+        for p in $want; do
+          ss -tln | grep -q ":$p " || missing="$missing $p"
+        done
+        [ -z "$missing" ] || { echo "not listening:$missing"; exit 1; }
+        echo "listening:$want"
+      args:
+        executable: /bin/bash
+      changed_when: false
+      register: vpnserver_xray_listeners
+
+    - name: Converged
+      ansible.builtin.debug:
+        msg: "xray {{ vpnserver_xray_state }} |{{ vpnserver_xray_listeners.stdout }}"

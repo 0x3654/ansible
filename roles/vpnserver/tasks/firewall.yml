@@ -18,8 +18,11 @@
 
     - name: Add xray inbound port on the pure backend
       # non-door xray hosts serve the inbound on 8443 directly (443 is the
-      # gateway camouflage page); door hosts reach xray from local nginx
-      when: not (vpnserver_nginx_door_enabled | default(false) | bool)
+      # gateway camouflage page); door hosts reach xray from local nginx;
+      # entry-only hosts have no direct inbound at all
+      when:
+        - not (vpnserver_nginx_door_enabled | default(false) | bool)
+        - not (vpnserver_entry_only | default(false) | bool)
       ansible.builtin.set_fact:
         vpnserver_firewall_rules: >-
           {{ vpnserver_firewall_rules
@@ -27,11 +30,13 @@
 
     - name: Add chain inbound ports
       # entry/exit separation chains listen on their own ports
-      when: (vpnserver_entry.xray.chains | default([]) | length > 0) if (vpnserver_entry.xray.chains | default([])) is sequence else false
+      vars:
+        vpnserver_chain_ports: "{{ (vpnserver_entry | default({})).get('xray', {}).get('chains', []) | map(attribute='port') | list }}"
+      when: vpnserver_chain_ports | length > 0
       ansible.builtin.set_fact:
         vpnserver_firewall_rules: >-
           {{ vpnserver_firewall_rules
-          + (vpnserver_entry.xray.chains | default([]) | map(attribute='port') | map('string') | map('regex_replace', '^(.*)$', '-A INPUT -p tcp -m tcp --dport \1 -j ACCEPT') | list) }}
+          + (vpnserver_chain_ports | map('string') | map('regex_replace', '^(.*)$', '-A INPUT -p tcp -m tcp --dport \1 -j ACCEPT') | list) }}
 
     - name: Call firewall role with dynamic rules
       ansible.builtin.include_role:

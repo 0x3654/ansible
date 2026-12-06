@@ -1,3 +1,13 @@
-vless://{{ vpnserver_x.client_id }}@{{ domain_name }}:{{ vpnserver_x.client_port | default(vpnserver_xray_default_client_port) }}?type=xhttp&security=reality&pbk={{ vpnserver_x.reality_public_key }}&fp=chrome&sni={{ vpnserver_x.reality_server_name | default(vpnserver_reality_server_name) }}&sid={{ vpnserver_x.reality_short_ids | first }}&path=%2F&mode=auto#{{ vpnserver_entry.server_info.location | default(city) | default(domain_name) }}
-{% for ch in vpnserver_entry.xray.chains | default([]) %}vless://{{ ch.uuid }}@{{ domain_name }}:{{ ch.port }}?type=xhttp&security=reality&pbk={{ vpnserver_x.reality_public_key }}&fp=chrome&sni={{ vpnserver_x.reality_server_name | default(vpnserver_reality_server_name) }}&sid={{ vpnserver_x.reality_short_ids | first }}&path=%2F&mode=auto#{{ ch.name }}
-{% endfor %}
+{#- One link per line. An entry-only host publishes its chains alone: a direct
+    link would turn the entry into an exit. Newlines live INSIDE the base64. -#}
+{%- set entry_only = vpnserver_entry_only | default(false) | bool -%}
+{%- set sni = vpnserver_x.reality_server_name | default(vpnserver_reality_server_name) -%}
+{%- set base = '?type=xhttp&security=reality&pbk=' ~ vpnserver_x.reality_public_key ~ '&fp=chrome&sni=' ~ sni ~ '&sid=' ~ (vpnserver_x.reality_short_ids | first) ~ '&path=%2F&mode=auto#' -%}
+{%- set links = [] -%}
+{%- if not entry_only -%}
+  {%- set _ = links.append('vless://' ~ vpnserver_x.client_id ~ '@' ~ domain_name ~ ':' ~ (vpnserver_x.client_port | default(vpnserver_xray_default_client_port)) ~ base ~ (vpnserver_entry.server_info.location | default(city) | default(domain_name))) -%}
+{%- endif -%}
+{%- for ch in vpnserver_entry.xray.chains | default([]) -%}
+  {%- set _ = links.append('vless://' ~ ch.uuid ~ '@' ~ domain_name ~ ':' ~ ch.port ~ base ~ ch.name) -%}
+{%- endfor -%}
+{{ links | join('\n') }}
