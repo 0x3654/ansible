@@ -52,13 +52,7 @@
       ansible.builtin.include_role:
         name: subnginx3xui
         tasks_from: certbot.yml
-      when:
-        - inventory_hostname in groups['subnginx3xui_role'] | default([])
-        # same gate as the role's main.yml: mirrors (ae/ae2) reuse the host
-        # domain cert from the vpnserver block and run no certbot of their own -
-        # sub.0x3654.com resolves to the primary only, so a standalone
-        # challenge on a mirror always fails and drops the host from the play
-        - subnginx3xui_certbot_enabled | default(true) | bool
+      when: inventory_hostname in groups['subnginx3xui_role'] | default([])
       tags: [certbot, subnginx3xui]
 
     - name: Run untilwall certbot tasks
