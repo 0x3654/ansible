@@ -89,7 +89,8 @@ jobs:
           env.filters['bool'] = lambda v: (str(v).lower() in ('yes', 'on', '1', 'true')) if isinstance(v, str) else bool(v)
 
           SNI = 'api.ipify.org'          # reality target cert must cover the SNI
-          exit_x = {'client_id': 'WAS-REMOVED-FROM-HISTORY', 'inbound_port': 18443,
+          # fixtures only - never a production client UUID (one sat here 2026-11-23..12-06)
+          exit_x = {'client_id': '11111111-1111-4111-8111-111111111111', 'inbound_port': 18443,
                     'reality_server_name': SNI, 'reality_target': SNI + ':443',
                     'reality_private_key': os.environ['PRIV_EXIT'],
                     'reality_public_key': os.environ['PUB_EXIT'],
