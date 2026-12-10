@@ -32,10 +32,12 @@
       # Репо публичное: ключ в собранном конфиге = утечка (2026-12-10: ключ z.ai из
       # settings.json Cursor уезжал в dotfiles каждым ночным коммитом). Форма ключа
       # z.ai — 32 hex, точка, 16 символов. Печатаются только имена файлов: само
-      # совпадение в лог Semaphore не попадает. grep: 0 = совпадение, 1 = чисто.
+      # совпадение в лог Semaphore не попадает. git grep: 0 = совпадение, 1 = чисто;
+      # отсутствующий pathspec (например, пустой ghostty/) — не ошибка.
       ansible.builtin.shell: >
-        grep -rnIlE '[0-9a-f]{32}\.[A-Za-z0-9]{16}' -- bash/.bashrc bash/.bash_profile
-        "macos/apps/cursor/" "macos/apps/ghosty/" && exit 1 || test $? -eq 1
+        git grep --untracked -IlE '[0-9a-f]{32}\.[A-Za-z0-9]{16}' --
+        bash/.bashrc bash/.bash_profile macos/apps/cursor macos/apps/ghostty
+        && exit 1 || test $? -eq 1
       args:
         chdir: "{{ sync_dotfiles_dir }}/roles/dotfiles/files/dotfiles"
         executable: /bin/bash
