@@ -546,6 +546,21 @@
             mode: "0644"
           loop: [.bashrc, .bash_profile]
 
+        # bash/.env (→ ~/.env, токены): приезжает в ~/code вместе с репо, в git его
+        # нет (репо публичное). Нет файла — нет и ~/.env.
+        - name: Локальный env (.env) в dotfiles citrus
+          ansible.builtin.stat:
+            path: "{{ _citrus_home }}/code/ansible/roles/dotfiles/files/dotfiles/bash/.env"
+          register: _citrus_dotenv
+
+        - name: Deploy ~/.env на citrus
+          ansible.builtin.copy:
+            remote_src: true
+            src: "{{ _citrus_home }}/code/ansible/roles/dotfiles/files/dotfiles/bash/.env"
+            dest: "{{ _citrus_home }}/.env"
+            mode: "0600"
+          when: _citrus_dotenv.stat.exists
+
         # Системные настройки macOS (меню-бар/док/glass и пр.) — moro эталон, one-way.
         # Список ключей — roles/dotfiles/defaults/main.yml → macbook_system_defaults.
         - name: Системные defaults macOS moro→citrus

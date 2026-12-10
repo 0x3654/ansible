@@ -11,6 +11,15 @@
     dest: "{{ ansible_env.HOME }}/.bash_profile"
     mode: "0644"
 
+- name: Deploy .env (local secrets, gitignored)
+  # bash/.env существует только в рабочих копиях (в git его нет, репо публичное);
+  # на чистом bootstrap файла нет — шаг пропускается.
+  copy:
+    src: "{{ role_path }}/files/dotfiles/bash/.env"
+    dest: "{{ ansible_env.HOME }}/.env"
+    mode: "0600"
+  when: (role_path + '/files/dotfiles/bash/.env') is exists
+
 - name: Deploy .bash_aliases (homelab)
   copy:
     src: "{{ role_path }}/files/dotfiles/linux/homelab/.bash_aliases"
