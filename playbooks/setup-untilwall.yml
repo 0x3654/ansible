@@ -32,23 +32,24 @@
         name: untilwall
         tasks_from: apt.yml
 
+    # до certbot: его хендлеры docker down/up выполняются в каталоге проекта
+    - name: Copy compose, .env and data dir
+      ansible.builtin.include_role:
+        name: untilwall
+        tasks_from: filescopy.yml
+
     - name: Obtain TLS certificate
       ansible.builtin.include_role:
         name: untilwall
         tasks_from: certbot.yml
 
+    # nginx перезагружается явно в своих задачах; handlers_flush здесь не нужен:
+    # 13.12.2026 на свежем хосте он запустил docker up до того, как появился
+    # каталог проекта
     - name: Configure system nginx site
       ansible.builtin.include_role:
         name: untilwall
         tasks_from: nginx.yml
-
-    - name: Reload nginx now so the 443 vhost is active before the container starts
-      ansible.builtin.meta: flush_handlers
-
-    - name: Copy compose, .env and data dir
-      ansible.builtin.include_role:
-        name: untilwall
-        tasks_from: filescopy.yml
 
     - name: Bring up untilwall stack (first run, before health-check)
       ansible.builtin.command:
