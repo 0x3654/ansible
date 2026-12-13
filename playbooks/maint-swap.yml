@@ -7,8 +7,8 @@
   become: true
   vars:
     swap_file: /swapfile
-    # es: маленький диск (4.9G) — компактный своп; остальные — 1G
-    swap_size_mb: "{{ 512 if inventory_hostname == 'es' else 1024 }}"
+    # es/nl: одинаковый маленький диск (4.9G) — компактный своп; остальные — 1G
+    swap_size_mb: "{{ 512 if inventory_hostname in ['es', 'nl'] else 1024 }}"
     swap_swappiness: 10
 
   tasks:
