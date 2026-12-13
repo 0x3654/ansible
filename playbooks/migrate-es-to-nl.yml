@@ -1,0 +1,230 @@
+---
+# Cut-over of a service from es to nl (2026-12: the services that must stay
+# reachable from Russia leave es). Per service, in this order:
+#   1. this playbook - stop the container on es, carry its state to nl,
+#      retire the public vhost on es (moved aside, not deleted);
+#   2. DNS A record -> nl;
+#   3. deploy the role on nl: new certificate, container starts on the data.
+# The state travels as a tarball through the controller: the hosts hold no
+# ssh keys for each other, and tar keeps the uid/gid that a plain fetch of a
+# directory would lose.
+#
+#   -e '{"migrate_services":["lampa"]}'
+# rollback (once DNS is back on es; nl keeps the copied data):
+#   -e '{"migrate_action":"rollback","migrate_services":["lampa"]}'
+- name: Cut-over, es side
+  hosts: es
+  vars_files:
+    - vars/migrate_es_nl.yml
+  tasks:
+    - name: Only known services, at least one
+      ansible.builtin.assert:
+        that:
+          - migrate_services | length > 0
+          - migrate_services | difference(migrate_services_map | list) | length == 0
+        fail_msg: "migrate_services must be a non-empty subset of {{ migrate_services_map | list }}"
+
+    - name: Stop the containers on es
+      ansible.builtin.command: "docker stop {{ migrate_services_map[item].container }}"
+      loop: "{{ migrate_stateful }}"
+      changed_when: true
+      when: migrate_action == 'stage'
+
+    - name: Carry the state
+      when: migrate_action == 'stage' and migrate_stateful | length > 0
+      block:
+        - name: Make the pack directory on es
+          ansible.builtin.file:
+            path: "{{ migrate_pack_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Pack the volumes on es
+          ansible.builtin.command:
+            argv:
+              - tar
+              - -czf
+              - "{{ migrate_pack_dir }}/{{ item }}.tgz"
+              - -C
+              - "{{ migrate_state_root }}"
+              - "{{ migrate_services_map[item].compose_project }}_{{ migrate_services_map[item].compose_volume }}/_data"
+          loop: "{{ migrate_stateful }}"
+          changed_when: true
+
+        - name: Count the files on es
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            find {{ migrate_state_root }}/{{ migrate_services_map[item].compose_project }}_{{ migrate_services_map[item].compose_volume }}/_data -type f | wc -l
+          args:
+            executable: /bin/bash
+          register: migrate_es_count
+          loop: "{{ migrate_stateful }}"
+          changed_when: false
+
+        - name: Remember the counts
+          ansible.builtin.set_fact:
+            migrate_es_counts: "{{ dict(migrate_es_count.results | map(attribute='item') | zip(migrate_es_count.results | map(attribute='stdout'))) }}"
+
+        - name: Fetch the packs to the controller
+          ansible.builtin.fetch:
+            src: "{{ migrate_pack_dir }}/{{ item }}.tgz"
+            dest: "{{ migrate_staging }}/{{ item }}.tgz"
+            flat: true
+          loop: "{{ migrate_stateful }}"
+
+        - name: Remove the packs from es
+          ansible.builtin.file:
+            path: "{{ migrate_pack_dir }}/{{ item }}.tgz"
+            state: absent
+          loop: "{{ migrate_stateful }}"
+
+    - name: Make sure the vhost quarantine directory exists
+      ansible.builtin.file:
+        path: "{{ migrate_vhost_quarantine }}"
+        state: directory
+        mode: "0755"
+
+    - name: Retire the public vhosts on es
+      ansible.builtin.command:
+        argv:
+          - mv
+          - /etc/nginx/sites-enabled/{{ migrate_services_map[item].vhost }}
+          - "{{ migrate_vhost_quarantine }}/{{ migrate_services_map[item].vhost }}"
+      args:
+        removes: /etc/nginx/sites-enabled/{{ migrate_services_map[item].vhost }}
+      loop: "{{ migrate_services }}"
+      register: migrate_vhost_moved
+      when: migrate_action == 'stage'
+
+    - name: Put the public vhosts back on es
+      ansible.builtin.command:
+        argv:
+          - mv
+          - "{{ migrate_vhost_quarantine }}/{{ migrate_services_map[item].vhost }}"
+          - /etc/nginx/sites-enabled/{{ migrate_services_map[item].vhost }}
+      args:
+        removes: "{{ migrate_vhost_quarantine }}/{{ migrate_services_map[item].vhost }}"
+      loop: "{{ migrate_services }}"
+      register: migrate_vhost_restored
+      when: migrate_action == 'rollback'
+
+    - name: Validate the nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+      when: >
+        (migrate_vhost_moved.results | default([]) + migrate_vhost_restored.results | default([]))
+        | selectattr('changed') | list | length > 0
+
+    - name: Start the containers on es again
+      ansible.builtin.command: "docker start {{ migrate_services_map[item].container }}"
+      loop: "{{ migrate_stateful }}"
+      changed_when: true
+      when: migrate_action == 'rollback'
+
+- name: Cut-over, nl side
+  hosts: nl
+  vars_files:
+    - vars/migrate_es_nl.yml
+  tasks:
+    - name: Land the state in the volumes
+      when: migrate_action == 'stage' and migrate_stateful | length > 0
+      block:
+        - name: Does the volume already exist on nl
+          ansible.builtin.command: >-
+            docker volume inspect {{ migrate_services_map[item].compose_project }}_{{ migrate_services_map[item].compose_volume }}
+          loop: "{{ migrate_stateful }}"
+          register: migrate_volume_inspect
+          failed_when: false
+          changed_when: false
+
+        - name: Compose version on nl
+          ansible.builtin.command: docker compose version --short
+          register: migrate_compose_version
+          changed_when: false
+
+        - name: Create the volumes with the compose labels
+          # the role's `compose up` adopts a volume only if it is labelled as its own
+          ansible.builtin.command:
+            argv:
+              - docker
+              - volume
+              - create
+              - --label
+              - com.docker.compose.project={{ migrate_services_map[item.item].compose_project }}
+              - --label
+              - com.docker.compose.volume={{ migrate_services_map[item.item].compose_volume }}
+              - --label
+              - com.docker.compose.version={{ migrate_compose_version.stdout | trim }}
+              - "{{ migrate_services_map[item.item].compose_project }}_{{ migrate_services_map[item.item].compose_volume }}"
+          loop: "{{ migrate_volume_inspect.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+          when: item.rc != 0
+          changed_when: true
+
+        - name: Make the pack directory on nl
+          ansible.builtin.file:
+            path: "{{ migrate_pack_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Bring the packs over
+          ansible.builtin.copy:
+            src: "{{ migrate_staging }}/{{ item }}.tgz"
+            dest: "{{ migrate_pack_dir }}/{{ item }}.tgz"
+            mode: "0600"
+          loop: "{{ migrate_stateful }}"
+
+        - name: Unpack the state into the volumes
+          # tar as root keeps the uid/gid the containers write as (nnm-rss 65534, marks 1000)
+          ansible.builtin.command:
+            argv:
+              - tar
+              - -xzf
+              - "{{ migrate_pack_dir }}/{{ item }}.tgz"
+              - -C
+              - "{{ migrate_state_root }}"
+          loop: "{{ migrate_stateful }}"
+          changed_when: true
+
+        - name: Count the files on nl
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            find {{ migrate_state_root }}/{{ migrate_services_map[item].compose_project }}_{{ migrate_services_map[item].compose_volume }}/_data -type f | wc -l
+          args:
+            executable: /bin/bash
+          register: migrate_nl_count
+          loop: "{{ migrate_stateful }}"
+          changed_when: false
+
+        - name: Remove the packs from nl
+          ansible.builtin.file:
+            path: "{{ migrate_pack_dir }}/{{ item }}.tgz"
+            state: absent
+          loop: "{{ migrate_stateful }}"
+
+        - name: Same number of files as on es
+          ansible.builtin.assert:
+            that:
+              - item.stdout | trim == hostvars['es'].migrate_es_counts[item.item] | trim
+            success_msg: "{{ item.item }}: {{ item.stdout | trim }} files on nl, same as on es"
+            fail_msg: "file count differs for {{ item.item }}"
+          loop: "{{ migrate_nl_count.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+- name: Drop the staging copy on the controller
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/migrate_es_nl.yml
+  tasks:
+    - name: Remove the staging directory
+      ansible.builtin.file:
+        path: "{{ migrate_staging }}"
+        state: absent

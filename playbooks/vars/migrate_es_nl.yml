@@ -1,0 +1,43 @@
+---
+# Cut-over es -> nl (2026-12): что у какого сервиса на es. Ключ - имя сервиса
+# в migrate_services.
+#   container     - контейнер, который останавливается на es
+#   compose_*     - проект и том compose: на nl том создаётся с теми же
+#                   метками, чтобы `compose up` роли его подхватил
+#   vhost         - файл в /etc/nginx/sites-enabled, который уходит с es
+# Сервис без контейнера (lampaweb - статика) переносит только вхост.
+# untilwall здесь нет: он остаётся на es живым под es.0x3654.com, а на nl
+# ставится ролью.
+migrate_services_map:
+  lampaweb:
+    vhost: lampaweb
+  marks:
+    container: marks
+    compose_project: marks
+    compose_volume: marks-data
+    vhost: marks
+  lampa:
+    container: lampa
+    compose_project: lampa
+    compose_volume: lampa-data
+    vhost: lampa
+  trackertop:
+    container: tracker-top
+    compose_project: trackertop
+    compose_volume: trackertop-data
+    vhost: trackertop
+
+# stage | rollback; имена сервисов приходят через -e
+migrate_action: stage
+migrate_services: []
+# сервисы с состоянием (у которых есть контейнер и том)
+migrate_stateful: >-
+  {{ migrate_services
+     | select('in', migrate_services_map | dict2items | selectattr('value.container', 'defined') | map(attribute='key') | list) }}
+
+migrate_state_root: /var/lib/docker/volumes
+migrate_pack_dir: /tmp/migrate-es-nl
+# стоянка на контроллере: контейнер Semaphore, живёт один прогон
+migrate_staging: /tmp/migrate-es-nl
+# вхосты с es переезжают сюда, а не удаляются: rollback возвращает их на место
+migrate_vhost_quarantine: /etc/nginx/sites-quarantine

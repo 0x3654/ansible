@@ -1,0 +1,43 @@
+---
+# Deploy one role on the hosts of its inventory group (<role>_role), for the
+# roles that have no playbook of their own (marks, trackertop):
+#   -e role_name=marks      -e role_name=trackertop
+# deploy.yml is not used for this on purpose: it applies every role the host
+# is in, dotfiles included.
+- name: Refuse a run without a role
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: role_name must be passed
+      ansible.builtin.assert:
+        that:
+          - role_name is defined
+          - role_name | length > 0
+        fail_msg: "pass -e role_name=<role>"
+
+- name: Deploy the role on its group
+  # tolerant on purpose: without role_name the first play refuses before this
+  # one starts, while syntax-check and --list-hosts must parse without it
+  hosts: "{{ (role_name | default('undefined')) }}_role"
+  vars:
+    ansible_roles_path: "{{ playbook_dir }}/../roles"
+  pre_tasks:
+    - name: role_name must name an existing role
+      ansible.builtin.assert:
+        that:
+          - (ansible_roles_path ~ '/' ~ role_name ~ '/tasks/main.yml') is exists
+        fail_msg: "no role {{ role_name }} under roles/"
+      delegate_to: localhost
+      run_once: true
+      tags: [always]
+
+    # Load host_vars if exists
+    - name: Load host_vars if exists
+      ansible.builtin.include_vars: "{{ playbook_dir }}/../host_vars/{{ inventory_hostname }}.yml"
+      failed_when: false
+      tags: [always]
+
+  tasks:
+    - name: "Run the {{ role_name }} role"
+      ansible.builtin.include_role:
+        name: "{{ role_name }}"
