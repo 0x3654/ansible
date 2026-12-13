@@ -10,7 +10,7 @@ backup_contracts:
     items:
       - name: all-volumes
         kind: docker-volumes
-        skip: "gomod|gocache|playwright|dev-cache|pg1c-data$"
+        skip: "gomod|gocache|playwright|dev-cache|pg1c-data$|tst_v8dock_client_home_"
         retention: 7
       - name: manifest
         kind: docker-manifest
