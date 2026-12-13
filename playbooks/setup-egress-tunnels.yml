@@ -1,0 +1,12 @@
+---
+# egress-tunnels на хабе: SOCKS-каналы к ae/ae2 для ротора исходящих запросов
+# tracker-top (бан-ротация IP трекеров/JacRed). Хаб — хост с tracker-top, по
+# умолчанию es. При переносе tracker-top на nl обоим сразу:
+#   -e '{"egress_hub":["es","nl"]}'
+- name: Egress tunnels for tracker-top
+  hosts: "{{ egress_hub | default(['es']) }}"
+  tasks:
+    - name: Run egress-tunnels role
+      ansible.builtin.include_role:
+        name: egress-tunnels
+      tags: [always]

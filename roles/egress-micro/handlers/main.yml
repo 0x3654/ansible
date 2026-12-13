@@ -1,0 +1,7 @@
+---
+- name: restart egress-to-hub
+  ansible.builtin.systemd:
+    name: "egress-to-{{ item }}"
+    state: restarted
+    daemon_reload: true
+  loop: "{{ egress_hub }}"

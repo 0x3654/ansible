@@ -12,3 +12,12 @@
     dest: "{{ path }}/docker-compose.yaml"
     mode: "0644"
   tags: [filescopy]
+
+# секреты (ключ JacRed) — в .env рядом с compose (interpolation), файл 0600
+- name: Write tracker-top secrets env file
+  ansible.builtin.copy:
+    content: "JACRED_KEY={{ jacred_key | default('') }}\n"
+    dest: "{{ path }}/.env"
+    mode: "0600"
+  no_log: true
+  tags: [filescopy]

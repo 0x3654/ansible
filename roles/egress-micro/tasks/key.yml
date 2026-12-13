@@ -1,0 +1,22 @@
+---
+# micro: ключ канала (один на все хабы) и его публичная часть — её читает
+# сторона хаба следующим плеем (hostvars['micro'].egress_micro_pub_text).
+
+- name: Ensure ssh key for the tunnel
+  community.crypto.openssh_keypair:
+    path: "{{ egress_micro_key }}"
+    type: ed25519
+    comment: egress-micro
+    mode: "0600"
+  tags: [tunnel]
+
+- name: Read the public key
+  ansible.builtin.slurp:
+    src: "{{ egress_micro_key }}.pub"
+  register: egress_micro_pub
+  tags: [tunnel]
+
+- name: Publish the public key to the play
+  ansible.builtin.set_fact:
+    egress_micro_pub_text: "{{ egress_micro_pub['content'] | b64decode | trim }}"
+  tags: [tunnel]

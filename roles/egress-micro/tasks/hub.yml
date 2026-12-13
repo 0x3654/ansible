@@ -1,0 +1,41 @@
+---
+# хаб: разрешить -R на docker-gateway и принять ключ micro.
+
+- name: egress_hub must be a list and include this host
+  ansible.builtin.assert:
+    that:
+      - egress_hub is sequence
+      - egress_hub is not string
+      - inventory_hostname in egress_hub
+    fail_msg: "egress_hub must be a list of hub hosts and include this host"
+  tags: [always]
+
+- name: Allow client-specified remote-forward bind
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^#?GatewayPorts '
+    line: 'GatewayPorts clientspecified'
+  register: egress_micro_sshd
+  tags: [sshd]
+
+- name: Reload sshd now
+  # сразу, не хендлером: туннель micro стартует следующим плеем, а без
+  # GatewayPorts sshd молча повесит -R на loopback
+  ansible.builtin.service:
+    name: ssh
+    state: reloaded
+  when: egress_micro_sshd.changed
+  tags: [sshd]
+
+- name: micro public key must be known
+  ansible.builtin.assert:
+    that:
+      - hostvars['micro'].egress_micro_pub_text | default('') | length > 0
+    fail_msg: "micro public key is unknown: run the key play on micro first"
+  tags: [tunnel]
+
+- name: Authorize the micro key
+  ansible.builtin.lineinfile:
+    path: /root/.ssh/authorized_keys
+    line: "no-pty,no-agent-forwarding,no-x11-forwarding,no-user-rc {{ hostvars['micro'].egress_micro_pub_text }}"
+  tags: [tunnel]

@@ -1,0 +1,74 @@
+---
+# egress-tunnels — SOCKS-каналы с хаба для ротора tracker-top: трекеры и
+# JacRed банят датацентровые IP точечно; хаб ходит в NNM/rutor/jac.red
+# попеременно напрямую и через SSH-SOCKS на ae/ae2 (docker-gateway).
+# Канал micro — обратный, его поднимает роль egress-micro (порт 3133).
+# ru2 исключён сознательно: его IP забанены в РФ.
+
+- name: egress_hub must be a list and include this host
+  ansible.builtin.assert:
+    that:
+      - egress_hub is sequence
+      - egress_hub is not string
+      - inventory_hostname in egress_hub
+    fail_msg: "egress_hub must be a list of hub hosts and include this host"
+  tags: [tunnels]
+
+- name: Ensure ssh key for egress tunnels exists on the hub
+  # comment carries the hub name: on es it equals the key created in 2026-10
+  community.crypto.openssh_keypair:
+    path: /root/.ssh/egress_tunnels
+    type: ed25519
+    comment: "egress-tunnels@{{ inventory_hostname }}"
+    mode: "0600"
+  tags: [tunnels]
+
+- name: Read generated public key
+  ansible.builtin.slurp:
+    src: /root/.ssh/egress_tunnels.pub
+  register: egress_pub_b64
+  tags: [tunnels]
+
+- name: Authorize the key on egress hosts
+  ansible.posix.authorized_key:
+    user: root
+    key: "{{ egress_pub_b64['content'] | b64decode | trim }}"
+    key_options: "no-pty,no-agent-forwarding,no-x11-forwarding,no-user-rc"
+  delegate_to: "{{ item }}"
+  delegate_facts: false
+  loop: "{{ egress_hosts }}"
+  tags: [tunnels]
+
+# SOCKS поднимается на docker-gateway (172.17.0.1): видно только
+# контейнерам этого хоста, публичный интерфейс не слушается
+- name: Install tunnel units (one per egress host)
+  ansible.builtin.template:
+    src: egress-tunnel.service.j2
+    dest: /etc/systemd/system/egress-tunnel-{{ item.name }}.service
+    mode: "0644"
+  loop: "{{ egress_tunnels_list }}"
+  notify: restart egress tunnels
+  tags: [tunnels]
+
+- name: Enable and start tunnels
+  ansible.builtin.systemd:
+    name: "egress-tunnel-{{ item.name }}.service"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: "{{ egress_tunnels_list }}"
+  tags: [tunnels]
+
+# restart from the handler above must land before the check
+- name: Apply pending unit changes
+  ansible.builtin.meta: flush_handlers
+  tags: [tunnels]
+
+- name: Wait for SOCKS ports to answer
+  ansible.builtin.wait_for:
+    host: "{{ egress_bind }}"
+    port: "{{ item.port }}"
+    timeout: 30
+  loop: "{{ egress_tunnels_list }}"
+  retries: 2
+  tags: [tunnels]

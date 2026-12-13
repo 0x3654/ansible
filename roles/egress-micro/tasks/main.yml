@@ -1,0 +1,8 @@
+---
+# Роль запускается только плейбуком playbooks/setup-egress-micro.yml — тремя
+# упорядоченными плеями (key.yml → hub.yml → tunnel.yml). Один плей на всех
+# хостах даёт гонку: туннель micro стартует раньше reload sshd нового хаба.
+- name: Run this role through playbooks/setup-egress-micro.yml
+  ansible.builtin.fail:
+    msg: "egress-micro has a host order (micro key -> hubs -> tunnels): run playbooks/setup-egress-micro.yml"
+  tags: [always]

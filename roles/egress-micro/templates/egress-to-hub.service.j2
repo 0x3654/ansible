@@ -1,0 +1,16 @@
+# egress-to-{{ item }}.service — обратный канал micro→{{ item }} для ротора tracker-top:
+# remote-forward готового tinyproxy (127.0.0.1:8888) на docker-gateway {{ item }}.
+# По образцу vdl-egress-tunnel. Managed by Ansible.
+[Unit]
+Description=Egress reverse tunnel micro -> {{ item }} (tracker-top rotor)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/autossh/autossh -M 0 -N -R {{ egress_micro_bind }}:{{ egress_micro_port }}:127.0.0.1:8888 -i {{ egress_micro_key }} -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new root@{{ hostvars[item].domain_name | default(hostvars[item].ansible_host | default(item)) }}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

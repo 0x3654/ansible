@@ -1,4 +1,7 @@
 # tracker-top — топ раздач NNMClub/RUTOR + «Топ · TMDB» (/feed), публичный https://top.0x3654.com
+# ROTOR_PROXY: исходящие к трекерам/Jackett — через ротор каналов:
+# direct + SOCKS-туннели (roles/egress-tunnels, 172.17.0.1 — docker-gateway);
+# забаненный IP остывает, запрос уходит с другого
 services:
   tracker-top:
     image: ghcr.io/0x3654/tracker-top:latest
@@ -8,7 +11,15 @@ services:
     ports:
       - "127.0.0.1:8355:8355"
     environment:
+      # постоянный профиль фильтров владельца: пул собирается сразу под него
+      POOL_MINQ: "1080"
+      POOL_VOICES: "Дубляж,Многоголосый"
       TTL: "600"
+      ROTOR_PROXY: "direct,ae=socks5://172.17.0.1:3131,ae2=socks5://172.17.0.1:3132,micro=http://172.17.0.1:3133"
+      # JacRed (свой агрегатор на ae2, ключ в .env из host_vars)
+      JACRED_URL: "http://127.0.0.1:9117/api/v1/indexer/1/newznab"
+      JACRED_PROXY: "socks5://172.17.0.1:3132"
+      JACRED_KEY: "${JACRED_KEY}"
     volumes:
       - trackertop-data:/data
     labels:

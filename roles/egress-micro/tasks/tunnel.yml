@@ -1,0 +1,56 @@
+---
+# micro: по юниту-туннелю на каждый хаб; хабы, которых больше нет в egress_hub,
+# теряют свои юниты.
+
+- name: Install the reverse-tunnel units (one per hub)
+  ansible.builtin.template:
+    src: egress-to-hub.service.j2
+    dest: /etc/systemd/system/egress-to-{{ item }}.service
+    mode: "0644"
+  loop: "{{ egress_hub }}"
+  notify: restart egress-to-hub
+  tags: [tunnel]
+
+- name: Hubs that no longer run tracker-top
+  ansible.builtin.set_fact:
+    egress_hub_stale: "{{ egress_hub_known | difference(egress_hub) }}"
+  tags: [tunnel]
+
+- name: Stop and disable their tunnel units
+  ansible.builtin.systemd:
+    name: "egress-to-{{ item }}"
+    state: stopped
+    enabled: false
+  loop: "{{ egress_hub_stale }}"
+  failed_when: false   # юнита может не быть
+  tags: [tunnel]
+
+- name: Remove their unit files
+  ansible.builtin.file:
+    path: /etc/systemd/system/egress-to-{{ item }}.service
+    state: absent
+  loop: "{{ egress_hub_stale }}"
+  tags: [tunnel]
+
+- name: Enable and start the tunnels
+  ansible.builtin.systemd:
+    name: "egress-to-{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: "{{ egress_hub }}"
+  tags: [tunnel]
+
+# changed unit files are restarted by the handler - land it before the check
+- name: Apply pending unit changes
+  ansible.builtin.meta: flush_handlers
+  tags: [tunnel]
+
+- name: Wait for the proxied port on the hubs
+  ansible.builtin.wait_for:
+    host: "{{ egress_micro_bind }}"
+    port: "{{ egress_micro_port }}"
+    timeout: 60
+  delegate_to: "{{ item }}"
+  loop: "{{ egress_hub }}"
+  tags: [tunnel]

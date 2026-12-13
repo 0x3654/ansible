@@ -1,0 +1,36 @@
+---
+# egress-micro: обратные каналы micro→хаб(ы) — tinyproxy micro (127.0.0.1:8888,
+# роль vdl) пробрасывается на docker-gateway каждого хаба (172.17.0.1:3133)
+# для ротора tracker-top. Хаб — хост с tracker-top; по умолчанию es, при
+# переносе на nl обоим сразу: -e '{"egress_hub":["es","nl"]}'
+#
+# Три плея строго по порядку: ключ micro → сторона хаба (GatewayPorts с
+# немедленным reload sshd, ключ micro) → туннели. Одним плеем нельзя: туннель
+# стартовал бы раньше, чем sshd нового хаба перечитает GatewayPorts, и sshd
+# молча повесил бы -R на loopback.
+- name: Egress to hubs - micro key
+  hosts: micro
+  tasks:
+    - name: Run egress-micro key tasks
+      ansible.builtin.include_role:
+        name: egress-micro
+        tasks_from: key.yml
+      tags: [always]
+
+- name: Egress to hubs - hub side
+  hosts: "{{ egress_hub | default(['es']) }}"
+  tasks:
+    - name: Run egress-micro hub tasks
+      ansible.builtin.include_role:
+        name: egress-micro
+        tasks_from: hub.yml
+      tags: [always]
+
+- name: Egress to hubs - tunnels
+  hosts: micro
+  tasks:
+    - name: Run egress-micro tunnel tasks
+      ansible.builtin.include_role:
+        name: egress-micro
+        tasks_from: tunnel.yml
+      tags: [always]

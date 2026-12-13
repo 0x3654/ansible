@@ -1,0 +1,15 @@
+# egress-tunnel-{{ item.name }}.service — SOCKS5 {{ inventory_hostname }} → {{ item.name }} для
+# ротора tracker-top (@see roles/egress-tunnels). Managed by Ansible.
+[Unit]
+Description=Egress SOCKS tunnel to {{ item.name }} for tracker-top
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/ssh -N -D {{ egress_bind }}:{{ item.port }} -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=accept-new -i /root/.ssh/egress_tunnels root@{{ item.host }}
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

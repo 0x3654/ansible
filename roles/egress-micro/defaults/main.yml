@@ -1,0 +1,15 @@
+---
+# egress-micro — обратный канал micro→хаб для ротора tracker-top. На micro уже
+# стоит tinyproxy (127.0.0.1:8888, роль vdl) — reverse-туннель по образцу
+# vdl-egress-tunnel (autossh) пробрасывает прокси на docker-gateway хаба.
+#
+# egress_hub — хосты, где стоит tracker-top: по юниту-туннелю на каждый.
+# egress_hub_known — все, кто когда-либо был хабом: чей юнит остался на micro,
+# а в egress_hub его нет, останавливается и удаляется.
+egress_hub: [es]
+egress_hub_known: [es, nl]
+
+# ключ один на все каналы micro→хаб; имя историческое (первый хаб — es)
+egress_micro_key: /root/.ssh/egress_to_es
+egress_micro_bind: "172.17.0.1"
+egress_micro_port: 3133
