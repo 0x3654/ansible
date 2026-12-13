@@ -6,7 +6,6 @@
     mode: "0644"
     owner: root
     group: root
-  notify: reload nginx
   tags: [nginx]
 
 - name: Inspect the enabled site entry
@@ -26,7 +25,6 @@
     path: /etc/nginx/sites-enabled/{{ common_nginx_site_name | default(common_nginx_server_name) }}
     state: absent
   when: common_nginx_enabled_entry.stat.exists and not common_nginx_enabled_entry.stat.islnk
-  notify: reload nginx
   tags: [nginx]
 
 - name: Enable nginx site
@@ -34,7 +32,6 @@
     src: "/etc/nginx/sites-available/{{ common_nginx_site_name | default(common_nginx_server_name) }}"
     dest: "/etc/nginx/sites-enabled/{{ common_nginx_site_name | default(common_nginx_server_name) }}"
     state: link
-  notify: reload nginx
   tags: [nginx]
 
 - name: Test nginx configuration
@@ -48,4 +45,14 @@
     name: nginx
     state: started
     enabled: true
+  tags: [nginx]
+
+# Explicit reload, not a handler: a play that fails further on never
+# flushes its handlers, and the host is left with a config on disk that
+# nginx does not serve (nl, 13.12.2026: first deploy of a site, verify
+# failed before the flush).
+- name: Reload nginx so the site is live
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
   tags: [nginx]

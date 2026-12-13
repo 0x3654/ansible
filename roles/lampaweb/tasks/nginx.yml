@@ -8,7 +8,6 @@
     mode: "0644"
     owner: root
     group: root
-  notify: reload nginx
   tags: [nginx]
 
 - name: Enable nginx site
@@ -16,7 +15,6 @@
     src: /etc/nginx/sites-available/lampaweb
     dest: /etc/nginx/sites-enabled/lampaweb
     state: link
-  notify: reload nginx
   tags: [nginx]
 
 - name: Test nginx configuration
@@ -30,4 +28,13 @@
     name: nginx
     state: started
     enabled: true
+  tags: [nginx]
+
+# Явная перезагрузка, не хендлер: плейбук проверяет сайт по HTTPS сразу
+# после роли, а хендлер срабатывает только в конце плея - или никогда, если
+# проверка до него упала (так nl остался с неперечитанным конфигом 13.12.2026).
+- name: Reload nginx so the site is live
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded
   tags: [nginx]
