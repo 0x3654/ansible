@@ -250,6 +250,7 @@ def main():
         dest = BACKUPS / role.get("dest", role["role"])
         dest.mkdir(parents=True, exist_ok=True)
         report.append(f"[{role['role']}] -> {dest}")
+        vol_keep = None
         for item in role["items"]:
             if item.get("kind") == "none":
                 report.append(f"  {item['name']}: NONE ({item.get('why', 'by design')})")
@@ -263,18 +264,33 @@ def main():
                 report.append(f"  {item['name']}: FAIL {e}")
                 fails += 1
             keep = item.get("retention", 7)
+            # файлы называются '<дата>-<имя>.<ext>': glob с ведущим '*-'; без него
+            # паттерн не матчит ничего и ротация молча не срабатывает
             if item["kind"] == "bind":
-                rotate(dest, f"{item['name']}.tgz", keep)
+                rotate(dest, f"*-{item['name']}.tgz", keep)
             elif item["kind"] == "volume":
-                rotate(dest, f"{item['volume']}.tgz", keep)
+                rotate(dest, f"*-{item['volume']}.tgz", keep)
             elif item["kind"] == "pg":
                 if item["db"] == "all":
                     rotate_kits(dest, "*.dump", keep)
                 else:
-                    rotate(dest, f"{item['db']}.dump", keep)
+                    rotate(dest, f"*-{item['db']}.dump", keep)
+            elif item["kind"] == "docker-volumes":
+                # ротация отложена до попытки ship (ниже): непереданное не удаляем
+                vol_keep = (dest, keep)
+        shipped = False
         if role.get("ship_to"):
-            if do_ship(role, stamp, report):
+            shipped = do_ship(role, stamp, report)
+            if shipped:
                 collapse_kits(role, report)
+        if vol_keep and not shipped:
+            # локальная ротация per-volume (держим N свежих на том): нужна, только
+            # когда истории нет на приёмнике - ship не задан или провалился; без неё
+            # при лежащем ship папка растёт без ограничения
+            dest, keep = vol_keep
+            names = {f.name.split("-", 3)[3][:-4] for f in dest.glob("????-??-??-*.tgz")}
+            for v in names:
+                rotate(dest, f"*-{v}.tgz", keep)
     text = "\n".join(report)
     (BACKUPS / f"run-report-{stamp}.txt").write_text(text + "\n")
     rotate(BACKUPS, "run-report-*.txt", 14)
