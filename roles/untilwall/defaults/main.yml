@@ -31,6 +31,19 @@ file_mode: "0600"  # noqa: var-naming[no-role-prefix]
 # Domain name for untilwall
 untilwall_domain_name: "untilwall.0x3654.com"
 
+# The name the site is served under and the certificate it is shown with.
+# Both differ from the app's public URL on a host that keeps a live copy of
+# the site under its own address: es serves it at es.0x3654.com with the
+# certificate the vpnserver role owns, while untilwall.0x3654.com lives on nl.
+untilwall_vhost_domain: "{{ untilwall_domain_name }}"
+untilwall_vhost_cert_domain: "{{ untilwall_vhost_domain }}"
+# Does this host obtain the vhost certificate itself? Off when another role
+# owns it (see above).
+untilwall_certbot_enabled: true
+# Hand-made vhost files in sites-enabled that this role retires: plain
+# copies that would win by load order or clash on the server_name
+untilwall_legacy_vhosts: []
+
 # Application environment variables (public, not secrets)
 untilwall_domain_url: "https://untilwall.0x3654.com"
 untilwall_icloud_shortcut_url: "https://www.icloud.com/shortcuts/2e1536903783409c9445bb04dc381637"

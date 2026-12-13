@@ -9,6 +9,26 @@
   notify: reload nginx
   tags: [nginx]
 
+- name: Inspect the enabled site entry
+  # follow: false - the entry itself, not its target
+  ansible.builtin.stat:
+    path: /etc/nginx/sites-enabled/{{ common_nginx_site_name | default(common_nginx_server_name) }}
+    follow: false
+  register: common_nginx_enabled_entry
+  tags: [nginx]
+
+- name: Drop a legacy plain-file copy of the site
+  # es kept hand-made regular files in sites-enabled; the link task below
+  # refuses to convert a file into a symlink (deploy-lampaweb was red on es
+  # since 17.10 for exactly this). The managed file in sites-available
+  # replaces the copy.
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/{{ common_nginx_site_name | default(common_nginx_server_name) }}
+    state: absent
+  when: common_nginx_enabled_entry.stat.exists and not common_nginx_enabled_entry.stat.islnk
+  notify: reload nginx
+  tags: [nginx]
+
 - name: Enable nginx site
   ansible.builtin.file:
     src: "/etc/nginx/sites-available/{{ common_nginx_site_name | default(common_nginx_server_name) }}"

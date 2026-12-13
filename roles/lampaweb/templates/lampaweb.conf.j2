@@ -49,7 +49,9 @@ server {
 }
 
 server {
-    listen 127.0.0.1:1443 ssl http2;
+    # 443 by default: the site owns 443 outright (nl, no SNI door). A door
+    # host sets lampaweb_ssl_listen in host_vars to its internal listener.
+    listen {{ lampaweb_ssl_listen | default("443") }} ssl http2;
     server_name {{ lampaweb_domain_name }};
 
     ssl_certificate {{ lampaweb_cert_path }}/live/{{ lampaweb_domain_name }}/fullchain.pem;

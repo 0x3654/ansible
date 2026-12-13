@@ -1,13 +1,24 @@
+---
+- name: Remove legacy vhost files taken over by this role
+  # hand-made plain copies in sites-enabled: they would win by load order or
+  # clash on the server_name; the managed site below replaces them
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/{{ item }}
+    state: absent
+  loop: "{{ untilwall_legacy_vhosts | default([]) }}"
+  notify: reload nginx
+  tags: [nginx]
+
 - name: Configure nginx for untilwall
   ansible.builtin.include_role:
     name: common
     tasks_from: nginx.yml
   vars:
-    common_nginx_server_name: "{{ untilwall_domain_name }}"
+    common_nginx_server_name: "{{ untilwall_vhost_domain }}"
     common_nginx_site_name: "untilwall"
     common_nginx_ssl_enabled: true
-    common_nginx_ssl_cert: "{{ untilwall_cert_path }}/live/{{ untilwall_domain_name }}/fullchain.pem"
-    common_nginx_ssl_key: "{{ untilwall_cert_path }}/live/{{ untilwall_domain_name }}/privkey.pem"
+    common_nginx_ssl_cert: "{{ untilwall_cert_path }}/live/{{ untilwall_vhost_cert_domain }}/fullchain.pem"
+    common_nginx_ssl_key: "{{ untilwall_cert_path }}/live/{{ untilwall_vhost_cert_domain }}/privkey.pem"
     common_nginx_backend_port: 3000
     common_nginx_denied_locations:
       - /api/stats

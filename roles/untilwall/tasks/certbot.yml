@@ -1,4 +1,6 @@
 - name: Include common certbot tasks
+  # off on a host that shows the site under another role's certificate
+  when: untilwall_certbot_enabled | default(true) | bool
   ansible.builtin.include_role:
     name: common
     tasks_from: certbot.yml

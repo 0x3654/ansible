@@ -25,6 +25,7 @@
     # loop's business
     certbot_role_skip:
       vpnserver: [ru2]  # ru2: web host certificate, see the ru2 block below
+      untilwall: [es]   # es shows its copy under es.0x3654.com, certificate owned by vpnserver
   pre_tasks:
     # Include vars only for roles that use SSL certificates
     - name: Include certbot role vars  # noqa: run-once
@@ -89,9 +90,41 @@
           vars:
             certbot_item: ru2-web
 
+    # es: the masquerade hostname behind the VPN SNI (es2). Issued by hand
+    # into the default /etc/letsencrypt and linked under /server/certbot for
+    # the vhost. Outside the loop: no role owns this certificate, and nothing
+    # renewed it - it would have expired on 2027-02-20.
+    - name: es masquerade certificate
+      when: inventory_hostname == 'es'
+      tags: [certbot, es]
+      block:
+        - name: Run es2 certbot tasks
+          ansible.builtin.include_role:
+            name: common
+            tasks_from: certbot.yml
+          vars:
+            common_domain_name: "es2.0x3654.com"
+            common_cert_path: "/etc/letsencrypt"
+            common_up_handler_name: "Reload nginx"
+            common_down_handler_name: "Reload nginx"
+            common_telegram_notify_enabled: false
+
+      rescue:
+        - name: Record the failure and continue
+          ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/certbot-failed.yml"
+          vars:
+            certbot_item: es2-masquerade
+
     # Only now: every item got its attempt, so the failure list is complete
     - name: Fail the run if any item failed
       ansible.builtin.fail:
         msg: "certbot failed for: {{ certbot_failed | join(', ') }}"
       when: certbot_failed | default([]) | length > 0
       tags: [certbot]
+
+  # the host blocks above hand the reload to this handler
+  handlers:
+    - name: Reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
