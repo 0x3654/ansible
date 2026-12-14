@@ -141,14 +141,14 @@
       ansible.builtin.command: "docker rm {{ migrate_services_map[item].container }}"
       loop: "{{ migrate_stateful }}"
       failed_when: false
-      changed_when: item.rc == 0
+      changed_when: rc == 0
 
     - name: Remove the volumes
       ansible.builtin.command: >-
         docker volume rm {{ migrate_services_map[item].compose_project }}_{{ migrate_services_map[item].compose_volume }}
       loop: "{{ migrate_stateful }}"
       failed_when: false
-      changed_when: item.rc == 0
+      changed_when: rc == 0
 
     - name: Remove the project directories
       ansible.builtin.file:
@@ -170,7 +170,7 @@
         --config-dir /server/certbot/ --work-dir /server/certbot/
       loop: "{{ migrate_services }}"
       failed_when: false
-      changed_when: item.rc == 0
+      changed_when: rc == 0
 
     - name: Validate the nginx configuration
       ansible.builtin.command: nginx -t
