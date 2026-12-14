@@ -92,9 +92,22 @@
         state: started
         enabled: true
 
-    # Port 80 of these hosts has no content of its own. The package default
-    # site answered every name - and the bare address - with the stock
-    # "Welcome to nginx" page; port 80 now only sends people to https.
+# Port 80 of these hosts has no content of its own. The package default
+# site answered every name - and the bare address - with the stock
+# "Welcome to nginx" page; port 80 now only sends people to https.
+# Kept apart from the gateway switch: ae2 carries the camouflage inside
+# its site vhost (gateway disabled) and needs this all the same. Door
+# hosts are out: there a site role owns port 80 (es: untilwall).
+- name: Port 80 catch-all
+  when: not (vpnserver_nginx_door_enabled | default(false) | bool)
+  tags: [gateway]
+  block:
+    - name: Install nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: true
+
     - name: Deploy the port 80 catch-all
       ansible.builtin.copy:
         dest: /etc/nginx/sites-available/port80-catchall
