@@ -1,0 +1,251 @@
+---
+# Cleanup after the es -> nl cut-over (2026-12): what the migrated services
+# left on es. Per service: the stopped container, its volume, the project
+# directory, the retired vhost (quarantine copy and sites-available) and the
+# certificate no role renews any more. Plus the egress tunnels es kept for
+# the tracker-top rotor: nl is the only hub now.
+#
+# Nothing is removed before nl has been seen running the service, and the
+# volumes are snapshotted to moro first (~/Backups/es/<date>-migrated-services/).
+# Refuses without the confirmation variable:
+#   -e '{"migrate_cleanup_confirmed":true,"migrate_services":["lampaweb","marks","lampa","trackertop"]}'
+- name: Cleanup gate - nl must be serving the services
+  hosts: nl
+  vars_files:
+    - vars/migrate_es_nl.yml
+  tasks:
+    - name: Cleanup must be confirmed and name known services
+      ansible.builtin.assert:
+        that:
+          - migrate_cleanup_confirmed | default(false) | bool
+          - migrate_services | length > 0
+          - migrate_services | difference(migrate_services_map | list) | length == 0
+        fail_msg: "pass migrate_cleanup_confirmed=true and a non-empty subset of {{ migrate_services_map | list }}"
+
+    - name: Stateful services must be running on nl
+      ansible.builtin.command: "docker inspect --format={{ '{{.State.Running}}' }} {{ migrate_services_map[item].container }}"
+      loop: "{{ migrate_stateful }}"
+      register: cleanup_running
+      changed_when: false
+      failed_when: cleanup_running.stdout != 'true'
+
+    - name: Running on nl
+      ansible.builtin.debug:
+        msg: "{{ item.item }}: running on nl = {{ item.stdout }}"
+      loop: "{{ cleanup_running.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+- name: Snapshot the volumes on es
+  hosts: es
+  vars_files:
+    - vars/migrate_es_nl.yml
+  tasks:
+    - name: Pack and fetch
+      when: migrate_stateful | length > 0
+      block:
+        - name: Make the pack directory on es
+          ansible.builtin.file:
+            path: "{{ migrate_pack_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Pack the volumes on es
+          ansible.builtin.command:
+            argv:
+              - tar
+              - -czf
+              - "{{ migrate_pack_dir }}/{{ item }}.tgz"
+              - -C
+              - "{{ migrate_state_root }}"
+              - "{{ migrate_services_map[item].compose_project }}_{{ migrate_services_map[item].compose_volume }}/_data"
+          loop: "{{ migrate_stateful }}"
+          changed_when: true
+
+        - name: Checksum the packs
+          ansible.builtin.shell: >-
+            set -o pipefail; sha256sum {{ migrate_pack_dir }}/{{ item }}.tgz | cut -d' ' -f1
+          args:
+            executable: /bin/bash
+          loop: "{{ migrate_stateful }}"
+          register: cleanup_es_hash
+          changed_when: false
+
+        - name: Remember the checksums
+          ansible.builtin.set_fact:
+            migrate_es_hashes: "{{ dict(cleanup_es_hash.results | map(attribute='item') | zip(cleanup_es_hash.results | map(attribute='stdout'))) }}"
+
+        - name: Fetch the packs to the controller
+          ansible.builtin.fetch:
+            src: "{{ migrate_pack_dir }}/{{ item }}.tgz"
+            dest: "{{ migrate_staging }}/{{ item }}.tgz"
+            flat: true
+          loop: "{{ migrate_stateful }}"
+
+        - name: Remove the packs from es
+          ansible.builtin.file:
+            path: "{{ migrate_pack_dir }}/{{ item }}.tgz"
+            state: absent
+          loop: "{{ migrate_stateful }}"
+
+- name: Keep the snapshot on moro
+  hosts: moro
+  vars_files:
+    - vars/migrate_es_nl.yml
+  vars:
+    migrate_backup_dir: "~/Backups/es/{{ lookup('pipe', 'date +%F') }}-migrated-services"
+  tasks:
+    - name: Create the backup directory
+      ansible.builtin.file:
+        path: "{{ migrate_backup_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Store the volumes
+      ansible.builtin.copy:
+        src: "{{ migrate_staging }}/{{ item }}.tgz"
+        dest: "{{ migrate_backup_dir }}/{{ item }}.tgz"
+        mode: "0600"
+      loop: "{{ migrate_stateful }}"
+      when: migrate_stateful | length > 0
+
+    - name: Checksum the stored packs
+      ansible.builtin.shell: >-
+        set -o pipefail; sha256sum {{ migrate_backup_dir }}/{{ item }}.tgz | cut -d' ' -f1
+      args:
+        executable: /bin/bash
+      loop: "{{ migrate_stateful }}"
+      register: cleanup_moro_hash
+      changed_when: false
+      when: migrate_stateful | length > 0
+
+    - name: Snapshot must be byte-identical to what es had
+      ansible.builtin.assert:
+        that:
+          - item.stdout == hostvars['es'].migrate_es_hashes[item.item]
+        success_msg: "{{ item.item }}: snapshot on moro verified"
+      loop: "{{ cleanup_moro_hash.results | default([]) }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Where the snapshot is
+      ansible.builtin.debug:
+        msg: "snapshot: {{ migrate_backup_dir }} ({{ migrate_stateful | length }} volumes)"
+
+- name: Remove what the services left on es
+  hosts: es
+  vars_files:
+    - vars/migrate_es_nl.yml
+  tasks:
+    - name: Remove the stopped containers
+      ansible.builtin.command: "docker rm {{ migrate_services_map[item].container }}"
+      loop: "{{ migrate_stateful }}"
+      failed_when: false
+      changed_when: item.rc == 0
+
+    - name: Remove the volumes
+      ansible.builtin.command: >-
+        docker volume rm {{ migrate_services_map[item].compose_project }}_{{ migrate_services_map[item].compose_volume }}
+      loop: "{{ migrate_stateful }}"
+      failed_when: false
+      changed_when: item.rc == 0
+
+    - name: Remove the project directories
+      ansible.builtin.file:
+        path: "/server/{{ item }}"
+        state: absent
+      loop: "{{ migrate_services }}"
+
+    - name: Remove the retired vhost copies
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ migrate_services | map('regex_replace', '^(.*)$', migrate_vhost_quarantine ~ '/\1') | list
+           + migrate_services | map('regex_replace', '^(.*)$', '/etc/nginx/sites-available/\1') | list }}
+
+    - name: Remove the certificates nobody renews
+      ansible.builtin.command: >-
+        certbot delete --cert-name {{ migrate_services_map[item].cert }} -n
+        --config-dir /server/certbot/ --work-dir /server/certbot/
+      loop: "{{ migrate_services }}"
+      failed_when: false
+      changed_when: item.rc == 0
+
+    - name: Validate the nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+
+    # ---- egress tunnels es kept for the tracker-top rotor -----------------
+    - name: Read the hub key es used for the egress tunnels
+      ansible.builtin.slurp:
+        src: /root/.ssh/egress_tunnels.pub
+      register: cleanup_es_hub_key
+      failed_when: false
+
+    - name: Forget that key on the egress hosts
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ cleanup_es_hub_key['content'] | b64decode | trim }}"
+        state: absent
+      delegate_to: "{{ item }}"
+      delegate_facts: false
+      loop: [ae, ae2]
+      when: cleanup_es_hub_key.content is defined
+
+    - name: Read the key micro used for its tunnel to es
+      ansible.builtin.slurp:
+        src: /root/.ssh/egress_to_es.pub
+      delegate_to: micro
+      delegate_facts: false
+      register: cleanup_micro_key
+      failed_when: false
+
+    - name: Forget that key on es
+      ansible.posix.authorized_key:
+        user: root
+        key: "{{ cleanup_micro_key['content'] | b64decode | trim }}"
+        state: absent
+      when: cleanup_micro_key.content is defined
+
+    - name: Stop and disable the egress tunnel units
+      ansible.builtin.systemd:
+        name: "egress-tunnel-{{ item }}"
+        state: stopped
+        enabled: false
+      loop: [ae, ae2]
+      failed_when: false
+
+    - name: Remove their unit files
+      ansible.builtin.file:
+        path: /etc/systemd/system/egress-tunnel-{{ item }}.service
+        state: absent
+      loop: [ae, ae2]
+
+    - name: Reload systemd
+      ansible.builtin.command: systemctl daemon-reload
+      changed_when: false
+
+    - name: Remove the hub key from es
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /root/.ssh/egress_tunnels
+        - /root/.ssh/egress_tunnels.pub
+
+- name: Drop the staging copy on the controller
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - vars/migrate_es_nl.yml
+  tasks:
+    - name: Remove the staging directory
+      ansible.builtin.file:
+        path: "{{ migrate_staging }}"
+        state: absent

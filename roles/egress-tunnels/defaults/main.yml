@@ -3,17 +3,16 @@
 # стоит tracker-top; SOCKS5 слушается на его docker-gateway (172.17.0.1):
 # видно только контейнерам этого хоста, публичный интерфейс не слушается.
 #
-# egress_hub — хосты-хабы. По умолчанию es; при переносе tracker-top на nl
-# запускается с обоими ("-e '{"egress_hub":["es","nl"]}'"): во время cut-over
-# ротор нужен и там, и там, потом es из списка убирается.
-egress_hub: [es]
+# egress_hub — хосты-хабы. С 13.12.2026 хаб один - nl (tracker-top перенесён
+# с es); es в списке держали только на время cut-over.
+egress_hub: [nl]
 
 egress_bind: "172.17.0.1"
 
 # порт-карта туннелей
 egress_tunnels_list:
-  - { name: ae,    port: 3131, host: ae.0x3654.com }
-  - { name: ae2,   port: 3132, host: ae2.0x3654.com }
+  - { name: ae, port: 3131, host: ae.0x3654.com }
+  - { name: ae2, port: 3132, host: ae2.0x3654.com }
   # micro — homelab за NAT, с хаба по ssh недостижим; его канал — обратный
   # туннель (роль egress-micro, порт 3133)
 

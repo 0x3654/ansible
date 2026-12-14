@@ -6,7 +6,7 @@
 # egress_hub — хосты, где стоит tracker-top: по юниту-туннелю на каждый.
 # egress_hub_known — все, кто когда-либо был хабом: чей юнит остался на micro,
 # а в egress_hub его нет, останавливается и удаляется.
-egress_hub: [es]
+egress_hub: [nl]
 egress_hub_known: [es, nl]
 
 # ключ один на все каналы micro→хаб; имя историческое (первый хаб — es)

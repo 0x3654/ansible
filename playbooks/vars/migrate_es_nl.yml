@@ -5,30 +5,38 @@
 #   compose_*     - проект и том compose: на nl том создаётся с теми же
 #                   метками, чтобы `compose up` роли его подхватил
 #   vhost         - файл в /etc/nginx/sites-enabled, который уходит с es
-# Сервис без контейнера (lampaweb - статика) переносит только вхост.
-# untilwall здесь нет: он остаётся на es живым под es.0x3654.com, а на nl
-# ставится ролью.
+#   cert          - линия сертификата на es, которую после переноса никто
+#                   не продлевает
+# Каталог проекта на es - /server/<имя сервиса>. Сервис без контейнера
+# (lampaweb - статика) переносит только вхост. untilwall здесь нет: он
+# остаётся на es живым под es.0x3654.com, а на nl ставится ролью.
 migrate_services_map:
   lampaweb:
     vhost: lampaweb
+    cert: lampa.0x3654.com
   marks:
     container: marks
     compose_project: marks
     compose_volume: marks-data
     vhost: marks
+    cert: marks.0x3654.com
   lampa:
     container: lampa
     compose_project: lampa
     compose_volume: lampa-data
     vhost: lampa
+    cert: nnm.0x3654.com
   trackertop:
     container: tracker-top
     compose_project: trackertop
     compose_volume: trackertop-data
     vhost: trackertop
+    cert: top.0x3654.com
 
-# stage | rollback; имена сервисов приходят через -e
+# stage | rollback (migrate-es-to-nl.yml); зачистка es (cleanup-es-after-
+# migration.yml) выполняется только с явным подтверждением
 migrate_action: stage
+migrate_cleanup_confirmed: false
 migrate_services: []
 # сервисы с состоянием (у которых есть контейнер и том)
 migrate_stateful: >-
