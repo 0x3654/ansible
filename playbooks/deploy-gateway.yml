@@ -1,0 +1,33 @@
+---
+# nginx camouflage of the VPN hosts without touching xray: the gateway
+# page and the port 80 catch-all, i.e. the gateway tasks of the vpnserver
+# role and nothing else from it. The full role is deploy-vps.yml.
+- name: Deploy the nginx gateway of the VPN hosts
+  hosts: "{{ target_hosts | default('vpnserver_role') }}"
+  vars:
+    ansible_roles_path: "{{ playbook_dir }}/../roles"
+  pre_tasks:
+    # Load host_vars if exists
+    - name: Load host_vars if exists
+      ansible.builtin.include_vars: "{{ playbook_dir }}/../host_vars/{{ inventory_hostname }}.yml"
+      failed_when: false
+      tags: [always]
+  tasks:
+    - name: Gateway tasks of the vpnserver role
+      ansible.builtin.include_role:
+        name: vpnserver
+        tasks_from: gateway.yml
+      tags: [gateway]
+
+    # Skipped on door hosts (es): there the untilwall role owns port 80
+    - name: Apply the nginx configuration
+      tags: [always]
+      block:
+        - name: Validate the nginx configuration
+          ansible.builtin.command: nginx -t
+          changed_when: false
+
+        - name: Reload nginx
+          ansible.builtin.service:
+            name: nginx
+            state: reloaded

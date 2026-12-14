@@ -92,3 +92,38 @@
         state: started
         enabled: true
 
+    # Port 80 of these hosts has no content of its own. The package default
+    # site answered every name - and the bare address - with the stock
+    # "Welcome to nginx" page; port 80 now only sends people to https.
+    - name: Deploy the port 80 catch-all
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/port80-catchall
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (vpnserver gateway). Port 80 of this host has
+          # no content of its own: every name goes to https.
+          server {
+              listen 80 default_server;
+              listen [::]:80 default_server;
+              server_name _;
+
+              return 301 https://$host$request_uri;
+          }
+      notify: Reload nginx
+
+    - name: Enable the port 80 catch-all
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/port80-catchall
+        dest: /etc/nginx/sites-enabled/port80-catchall
+        state: link
+      notify: Reload nginx
+
+    - name: Drop the stock default site
+      # it owns default_server on port 80 with the "Welcome to nginx" page
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Reload nginx
+
