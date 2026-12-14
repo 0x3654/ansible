@@ -23,3 +23,50 @@
     common_nginx_denied_locations:
       - /api/stats
   tags: [nginx]
+
+# On a host that keeps the copy under its own address nothing else is served
+# any more (the sites moved to nl). Their old names still reach the host
+# while DNS caches drain, and port 80 answered each of them - and the bare
+# address - with the stock "Welcome to nginx" page. Every other name on
+# port 80 now goes to the copy; on 443 it is already the default server.
+- name: Port 80 catch-all for a host that keeps only the copy
+  when: untilwall_vhost_domain != untilwall_domain_name
+  tags: [nginx]
+  block:
+    - name: Deploy the catch-all site
+      ansible.builtin.copy:
+        dest: /etc/nginx/sites-available/untilwall-catchall
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (untilwall). The host serves a live copy of
+          # untilwall under its own address and nothing else on port 80.
+          server {
+              listen 80 default_server;
+              listen [::]:80 default_server;
+              server_name _;
+
+              return 301 https://{{ untilwall_vhost_domain }}$request_uri;
+          }
+
+    - name: Enable the catch-all site
+      ansible.builtin.file:
+        src: /etc/nginx/sites-available/untilwall-catchall
+        dest: /etc/nginx/sites-enabled/untilwall-catchall
+        state: link
+
+    - name: Drop the stock default site
+      # it owns default_server on port 80 with the "Welcome to nginx" page
+      ansible.builtin.file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+
+    - name: Validate the nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Reload nginx so the catch-all is live
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
