@@ -39,5 +39,9 @@
 
   tasks:
     - name: "Run the {{ role_name }} role"
+      # always: a dynamic include is skipped under --tags unless it carries the
+      # tag itself, so "--tags nginx" used to run nothing at all; with always the
+      # include runs and the tasks inside are selected by their own tags
       ansible.builtin.include_role:
         name: "{{ role_name }}"
+      tags: [always]

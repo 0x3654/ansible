@@ -28,7 +28,10 @@
 # any more (the sites moved to nl). Their old names still reach the host
 # while DNS caches drain, and port 80 answered each of them - and the bare
 # address - with the stock "Welcome to nginx" page. Every other name on
-# port 80 now goes to the copy; on 443 it is already the default server.
+# port 80 now gets the connection closed without a response: a redirect to
+# the copy turned a client with a stale cache into a viewer of the wrong
+# site (Lampa on an Apple TV showed untilwall); on 443 the copy is already
+# the default server.
 - name: Port 80 catch-all for a host that keeps only the copy
   when: untilwall_vhost_domain != untilwall_domain_name
   tags: [nginx]
@@ -41,13 +44,14 @@
         mode: "0644"
         content: |
           # Managed by Ansible (untilwall). The host serves a live copy of
-          # untilwall under its own address and nothing else on port 80.
+          # untilwall under its own address; every other name on port 80
+          # gets no response at all (nginx closes the connection).
           server {
               listen 80 default_server;
               listen [::]:80 default_server;
               server_name _;
 
-              return 301 https://{{ untilwall_vhost_domain }}$request_uri;
+              return 444;
           }
 
     - name: Enable the catch-all site
