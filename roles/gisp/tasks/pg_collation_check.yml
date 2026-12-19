@@ -1,0 +1,128 @@
+---
+# Detects a libc/collation change of the running gisp_pg container and alerts to
+# Telegram. Never fails the pipeline.
+#
+# Why: the pgvector/pgvector pg16* tags are rebuilt when upstream rebases the image
+# on a new Debian release (glibc changes). The nightly `docker compose run --rm
+# --pull always` jobs recreate gisp_pg on the new image while the bind-mounted
+# cluster keeps the glibc it was initialized with, so text btree indexes become
+# logically inconsistent. PostgreSQL warns on every connection only when it tracked
+# the version (datcollversion) and stays silent when it did not: on clusters with a
+# NULL version PG16 refuses `REFRESH COLLATION VERSION` (NULL -> value is rejected),
+# so the libc stamp file is the detector that works on every host.
+- name: gisp_pg | stamp file location
+  ansible.builtin.set_fact:
+    gisp_pg_collation_stamp_file: "{{ gisp_project_src | default(path | default('/git/gisp')) }}/.pg_libc_version"
+    gisp_pg_collation_project: "{{ gisp_project_src | default(path | default('/git/gisp')) }}"
+
+- name: gisp_pg | glibc version of the running container
+  ansible.builtin.command: docker exec gisp_pg ldd --version
+  environment:
+    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  register: gisp_pg_ldd
+  failed_when: false
+  changed_when: false
+
+- name: gisp_pg | glibc version recorded on the previous run
+  ansible.builtin.command: cat "{{ gisp_pg_collation_stamp_file }}"
+  environment:
+    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  register: gisp_pg_libc_stamp
+  failed_when: false
+  changed_when: false
+
+- name: gisp_pg | collation versions as tracked by PostgreSQL
+  ansible.builtin.command:
+    cmd: docker exec -i gisp_pg sh -c 'psql -U "$POSTGRES_USER" -d postgres -At -F "|"'
+    stdin: |
+      select count(*) filter (where datcollversion is not null
+                              and datcollversion <> pg_database_collation_actual_version(oid)),
+             count(*) filter (where datcollversion is null and datname <> 'template0')
+      from pg_database;
+  environment:
+    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  register: gisp_pg_collation
+  failed_when: false
+  changed_when: false
+
+- name: gisp_pg | evaluate collation state
+  ansible.builtin.set_fact:
+    gisp_pg_libc_now: >-
+      {{ (((gisp_pg_ldd.stdout_lines | default([''], true) | first).split() or ['unknown']) | last)
+         if gisp_pg_ldd.rc | default(1) == 0 else 'unknown' }}
+    gisp_pg_libc_before: "{{ (gisp_pg_libc_stamp.stdout | default('', true) | trim) if gisp_pg_libc_stamp.rc | default(1) == 0 else '' }}"
+    gisp_pg_collation_counts: >-
+      {{ (gisp_pg_collation.stdout | default('0|0', true) | trim).split('|')
+         if gisp_pg_collation.rc | default(1) == 0 else ['0', '0'] }}
+
+- name: gisp_pg | collect problems and notes
+  ansible.builtin.set_fact:
+    gisp_pg_collation_problems: |
+      {{ []
+         + ([('glibc changed %s -> %s: rebuild text btree indexes (REINDEX INDEX CONCURRENTLY), '
+              'then ALTER DATABASE ... REFRESH COLLATION VERSION') | format(gisp_pg_libc_before, gisp_pg_libc_now)]
+            if gisp_pg_libc_before and gisp_pg_libc_now != 'unknown' and gisp_pg_libc_before != gisp_pg_libc_now else [])
+         + ([('PostgreSQL collation version mismatch in %s database(s): REINDEX collation-dependent indexes, '
+              'then ALTER DATABASE ... REFRESH COLLATION VERSION') | format(gisp_pg_collation_counts[0] | int)]
+            if gisp_pg_collation_counts[0] | int > 0 else []) }}
+    gisp_pg_collation_notes: |
+      {{ []
+         + ([('collation version not recorded (NULL) in %s database(s): PG16 cannot refresh NULL -> value, '
+              'libc changes on this host are caught only by the stamp file; to track, recreate the cluster') | format(gisp_pg_collation_counts[1] | int)]
+            if gisp_pg_collation_counts[1] | int > 0 else [])
+         + (['could not read gisp_pg state: ldd rc=%s, psql rc=%s' | format(gisp_pg_ldd.rc | default('?'), gisp_pg_collation.rc | default('?'))]
+            if gisp_pg_libc_now == 'unknown' or gisp_pg_collation.rc | default(1) != 0 else []) }}
+
+- name: gisp_pg | remember glibc version for the next run
+  ansible.builtin.copy:
+    content: "{{ gisp_pg_libc_now }}\n"
+    dest: "{{ gisp_pg_collation_stamp_file }}"
+    mode: "0644"
+  when: gisp_pg_libc_now != 'unknown' and gisp_pg_libc_now != gisp_pg_libc_before
+
+- name: gisp_pg | write collation alert text
+  ansible.builtin.copy:
+    content: |
+      host: {{ inventory_hostname }}
+      glibc: {{ gisp_pg_libc_before or 'first run' }} -> {{ gisp_pg_libc_now }}
+      {% for p in gisp_pg_collation_problems %}
+      {{ p }}
+      {% endfor %}
+      {% if gisp_pg_collation_notes %}
+      notes:
+      {% for n in gisp_pg_collation_notes %}
+        - {{ n }}
+      {% endfor %}
+      {% endif %}
+    dest: /tmp/gisp_pg_collation.txt
+    mode: "0644"
+  when: gisp_pg_collation_problems | length > 0
+
+- name: gisp_pg | send Telegram alert
+  ansible.builtin.shell: |
+    set -a
+    . "{{ gisp_pg_collation_project }}/.env"
+    set +a
+    . "{{ gisp_pg_collation_project }}/scripts/send_telegram.sh"
+    send_heartbeat \
+      "⚠️ <b>GISP postgres</b> collation: {{ gisp_pg_collation_problems | length }} problem(s) on {{ inventory_hostname }}" \
+      "/tmp/gisp_pg_collation.txt"
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+  when: gisp_pg_collation_problems | length > 0
+
+- name: gisp_pg | remove alert file
+  ansible.builtin.file:
+    path: /tmp/gisp_pg_collation.txt
+    state: absent
+  when: gisp_pg_collation_problems | length > 0
+
+- name: gisp_pg | collation state
+  ansible.builtin.debug:
+    msg:
+      - "glibc: {{ gisp_pg_libc_before or 'first run' }} -> {{ gisp_pg_libc_now }}"
+      - "postgresql mismatch/untracked: {{ gisp_pg_collation_counts | join('/') }}"
+      - "problems: {{ gisp_pg_collation_problems }}"
+      - "notes: {{ gisp_pg_collation_notes }}"

@@ -65,6 +65,13 @@
           stderr: {{ import_result.stderr | default('') }}
       when: (import_result.rc | default(1)) != 0
 
+    # `--pull always` above can recreate gisp_pg on a rebuilt postgres image;
+    # alert if its libc/collation drifted (see roles/gisp/tasks/pg_collation_check.yml).
+    - name: Check gisp_pg collation state
+      ansible.builtin.include_role:
+        name: gisp
+        tasks_from: pg_collation_check
+
     # Chain: trigger next task by name. Requires semaphore_api_token and
     # semaphore_next_template_name in Semaphore template extra vars.
     # prod: semaphore_next_template_name: gisp-3-embeddings

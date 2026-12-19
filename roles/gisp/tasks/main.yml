@@ -11,3 +11,13 @@
 - name: Import firewall tasks
   ansible.builtin.import_tasks: firewall.yml
   tags: [firewall]
+
+# Handlers (docker up gisp) run at the end of the play by default; flush them so
+# the collation check below sees the container that is actually running now.
+- name: Flush handlers before the postgres collation check
+  ansible.builtin.meta: flush_handlers
+  tags: [collation]
+
+- name: Import postgres collation check
+  ansible.builtin.import_tasks: pg_collation_check.yml
+  tags: [collation]
