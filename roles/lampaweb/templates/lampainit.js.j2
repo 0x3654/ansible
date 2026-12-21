@@ -60,9 +60,19 @@
 
             // цензорские списки cub (dmca/lgbt-блокировки контента и чёрный
             // список плагинов) — частному клону чужая цензура не нужна;
-            // api/checker НЕ трогаем: здоровье зеркал нужно аккаунт-синку
-            if(/\/(lgbt|blocked)\.json$/.test(probe.pathname)) return null
+            // api/checker НЕ трогаем: здоровье зеркал нужно аккаунт-синку.
+            // DMCA-список приходит без .json (tmdb.<cub>/blocked) — прежний
+            // regex с обязательным .json его пропускал, чужие блокировки
+            // применялись к клону (найдено сканом 21.12.2026)
+            if(/\/(lgbt|blocked)(\.json)?$/.test(probe.pathname)) return null
             if(/\/api\/plugins\/blacklist$/.test(probe.pathname)) return null
+
+            // телеметрия просмотров: на каждое попадание карточки в history
+            // бандл шлёт tmdb.<cub>/watch?id=…&cat=… (ServiceWatched); при
+            // восстановлении базы отметок — сотни запросов за старт, вся
+            // история уходит чужому серверу. /idsview (сезоны для карточек)
+            // — рабочие метаданные, не трогаем
+            if(/cub\./.test(probe.hostname) && /^\/watch$/.test(probe.pathname)) return null
 
             // logged/email — только своему origin, чужим не сообщаем
             if(probe.hostname !== window.location.hostname && probe.search){
@@ -78,10 +88,12 @@
 
         // плагины cub, подтягиваемые бандлом с зеркал при каждом старте,
         // которых на клоне быть не должно: Shots (кадры в карточке/плеере),
-        // tsarea (реклама аренды TorrServer с QR в настройках сервера) —
-        // скрипты не грузятся вовсе, функционала и рекламы нет.
+        // tsarea (реклама аренды TorrServer с QR в настройках сервера),
+        // engineer (их отладочный плагин — грузится всем не-localhost
+        // хостам) — скрипты не грузятся вовсе, функционала и рекламы нет.
+        // Спорт не режем: скрываем пунктом меню (menu_hide в t.js).
         // Хвост НЕ обязательно слэш: реальные адреса /plugin/shots?logged=
-        var CUB_JUNK = /\/plugin\/(shots|tsarea)(\/|\?|$)/
+        var CUB_JUNK = /\/plugin\/(shots|tsarea|engineer)(\/|\?|$)/
 
         function noJunk(url){
             return CUB_JUNK.test(url) ? 'about:blank' : url
