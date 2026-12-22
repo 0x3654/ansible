@@ -11,6 +11,11 @@ services:
     environment:
       PUBLIC_URL: https://nnm.0x3654.com
       TZ_OFFSET: "4"
+      # ROTOR_PROXY: исходящие к NNM — через ротор каналов, как у tracker-top:
+      # direct + SOCKS-туннели (roles/egress-tunnels, 172.17.0.1 — docker-gateway);
+      # Cloudflare челленджит IP nl с 13.12.2026 — direct остывает, запросы идут с ae/ae2.
+      # micro (3133) не включён: обратный туннель с micro не жив
+      ROTOR_PROXY: "direct,ae=socks5://172.17.0.1:3131,ae2=socks5://172.17.0.1:3132"
     volumes:
       - lampa-data:/data
     labels:
