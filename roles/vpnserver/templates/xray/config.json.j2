@@ -79,17 +79,16 @@
     { "protocol": "freedom", "settings": {} },
 {% endif %}
     { "tag": "blocked", "protocol": "blackhole", "settings": {} }{% for ch in chains %}{% set ex = three_ui_servers[ch.exit].xray %},
+    {# vless outbound in flat settings: Xray 26.12.22 removed "settings.vnext";
+       26.11.9 (the fleet) already accepts the flat form #}
     {
       "tag": "via-{{ ch.name }}",
       "protocol": "vless",
       "settings": {
-        "vnext": [
-          {
-            "address": "{{ ch.exit }}",
-            "port": {{ ex.inbound_port | default(8443) }},
-            "users": [ { "id": "{{ ex.client_id }}", "encryption": "none" } ]
-          }
-        ]
+        "address": "{{ ch.exit }}",
+        "port": {{ ex.inbound_port | default(8443) }},
+        "id": "{{ ex.client_id }}",
+        "encryption": "none"
       },
       "streamSettings": {
         "network": "xhttp",

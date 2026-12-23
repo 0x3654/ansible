@@ -138,8 +138,8 @@ jobs:
           routed = [(r.get('inboundTag'), r.get('outboundTag')) for r in entry_cfg['routing']['rules'] if r.get('inboundTag')]
           if routed != [(['chain-ci-exit(nl)'], 'via-ci-exit(nl)')]: fail('entry: chain routing rule missing: ' + str(routed))
           via = entry_cfg['outbounds'][1]
-          v = via['settings']['vnext'][0]
-          if (v['address'], v['port'], v['users'][0]['id']) != ('xray-exit', 18443, exit_x['client_id']): fail('entry: chain must dial the exit with the exit material')
+          v = via['settings']
+          if (v['address'], v['port'], v['id']) != ('xray-exit', 18443, exit_x['client_id']): fail('entry: chain must dial the exit with the exit material')
           # --- subscription links the role publishes
           exit_links, entry_links = links('xray-exit', False), links('xray-entry', True)
           if len(exit_links) != 1 or len(entry_links) != 1: fail('expected exactly one published link per host')
@@ -158,8 +158,8 @@ jobs:
                       "inbounds": [{"listen": "0.0.0.0", "port": 1080, "protocol": "socks",
                                     "settings": {"auth": "noauth", "udp": False}}],
                       "outbounds": [{"protocol": "vless",
-                                     "settings": {"vnext": [{"address": u.hostname, "port": u.port,
-                                                            "users": [{"id": u.username, "encryption": "none"}]}]},
+                                     # flat settings: Xray 26.12.22 removed "settings.vnext"
+                                     "settings": {"address": u.hostname, "port": u.port, "id": u.username, "encryption": "none"},
                                      "streamSettings": {"network": q['type'][0],
                                                         "xhttpSettings": {"path": unquote(q['path'][0]), "mode": q['mode'][0]},
                                                         "security": "reality",
