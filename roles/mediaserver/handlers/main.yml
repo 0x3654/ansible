@@ -7,11 +7,10 @@
   changed_when: true
 
 - name: Recreate mediaserver stack
-  ansible.builtin.command: docker compose up -d
-  args:
-    chdir: "{{ mediaserver_path }}"
-  register: mediaserver_compose_up_result
-  changed_when: >-
-    mediaserver_compose_up_result.stdout is search('Creating')
-    or mediaserver_compose_up_result.stdout is search('Recreating')
-    or mediaserver_compose_up_result.stdout is search('Starting')
+  # shared body: the stack is brought up when its containers are missing,
+  # recreated (restarted) when they exist - roles/common/tasks/compose-up.yml
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose-up.yml
+  vars:
+    path: "{{ mediaserver_path }}"

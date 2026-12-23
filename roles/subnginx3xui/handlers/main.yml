@@ -10,13 +10,10 @@
   failed_when: false
   listen: docker down 3xuiproxy
 
-- name: Docker up 3xuiproxy
-  ansible.builtin.command: "{{ common_compose_command | default('docker compose') }} up -d --build"
-  args:
-    chdir: "{{ path }}"
-  register: subnginx3xui_compose_up_result
-  changed_when: >-
-    subnginx3xui_compose_up_result.stdout is search('Creating')
-    or subnginx3xui_compose_up_result.stdout is search('Recreating')
-    or subnginx3xui_compose_up_result.stdout is search('Starting')
+- name: Docker up subnginx3xui
+  # shared body: the stack is brought up when its containers are missing,
+  # recreated (restarted) when they exist - roles/common/tasks/compose-up.yml
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose-up.yml
   listen: docker up 3xuiproxy

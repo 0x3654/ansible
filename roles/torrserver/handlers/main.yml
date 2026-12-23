@@ -2,14 +2,11 @@
 # handlers file for torrserver
 
 - name: Docker up torrserver
-  ansible.builtin.command: "{{ common_compose_command | default('docker compose') }} up -d"
-  args:
-    chdir: "{{ path }}"
-  register: torrserver_compose_up_result
-  changed_when: >-
-    torrserver_compose_up_result.stdout is search('Creating')
-    or torrserver_compose_up_result.stdout is search('Recreating')
-    or torrserver_compose_up_result.stdout is search('Starting')
+  # shared body: the stack is brought up when its containers are missing,
+  # recreated (restarted) when they exist - roles/common/tasks/compose-up.yml
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose-up.yml
   listen: docker up torrserver
 
 - name: Reload nginx

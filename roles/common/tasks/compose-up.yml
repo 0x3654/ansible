@@ -1,0 +1,27 @@
+---
+# Body of every role's "Docker up <role>" handler (included with
+# include_role from the role handlers). The stack is brought up when its
+# containers are missing (fresh host, lost docker data) and recreated when
+# they exist, so a notified change is applied by a restart even when the
+# compose file itself did not change.
+# Expected vars: path (compose directory), optional common_compose_up_args
+# (extra arguments for the up, e.g. "--build"), common_compose_command.
+- name: Does the compose project have running containers?
+  ansible.builtin.command: "{{ common_compose_command | default(compose_command | default('docker compose')) }} ps -q --status running"
+  args:
+    chdir: "{{ path }}"
+  register: common_compose_ps
+  changed_when: false
+
+- name: Stack up when missing, recreated when present
+  ansible.builtin.command: >-
+    {{ common_compose_command | default(compose_command | default('docker compose')) }} up -d
+    {{ common_compose_up_args | default('') }}
+    {{ '--force-recreate' if common_compose_ps.stdout | trim | length > 0 else '' }}
+  args:
+    chdir: "{{ path }}"
+  register: common_compose_up_result
+  changed_when: >-
+    common_compose_up_result.stdout is search('Creating')
+    or common_compose_up_result.stdout is search('Recreating')
+    or common_compose_up_result.stdout is search('Starting')

@@ -10,14 +10,10 @@
   failed_when: false
   listen: docker down jackett
 
-- name: Docker up jackett  # noqa: name[casing]
-  ansible.builtin.command: >-
-    {{ compose_command | default('docker compose') }} up -d
-  args:
-    chdir: "{{ path }}"
-  register: compose_up_result  # noqa: var-naming[no-role-prefix]
-  changed_when: >-
-    compose_up_result.stdout is search('Creating')
-    or compose_up_result.stdout is search('Recreating')
-    or compose_up_result.stdout is search('Starting')
+- name: Docker up jackett
+  # shared body: the stack is brought up when its containers are missing,
+  # recreated (restarted) when they exist - roles/common/tasks/compose-up.yml
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose-up.yml
   listen: docker up jackett

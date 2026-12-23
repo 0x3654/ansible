@@ -14,14 +14,11 @@
   listen: docker down untilwall
 
 - name: Docker up untilwall
-  ansible.builtin.command: "{{ common_compose_command | default('docker compose') }} up -d"
-  args:
-    chdir: "{{ path }}"
-  register: untilwall_compose_up_result
-  changed_when: >-
-    untilwall_compose_up_result.stdout is search('Creating')
-    or untilwall_compose_up_result.stdout is search('Recreating')
-    or untilwall_compose_up_result.stdout is search('Starting')
+  # shared body: the stack is brought up when its containers are missing,
+  # recreated (restarted) when they exist - roles/common/tasks/compose-up.yml
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose-up.yml
   listen: docker up untilwall
 
 - name: Reload nginx
