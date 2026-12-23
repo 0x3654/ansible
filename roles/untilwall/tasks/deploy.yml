@@ -6,14 +6,21 @@
         cmd: "docker pull 0x3654/untilwall:latest"
       register: untilwall_pull_result
       changed_when: "'Downloaded newer image' in untilwall_pull_result.stdout or 'Pull complete' in untilwall_pull_result.stdout"
-      notify: docker up untilwall
       tags: [deploy]
 
-    # the compose-up handler would only run at the end of the play: on a host
-    # where the container is not running yet the wait below times out (es,
-    # 2026-12-23, after /var/lib/docker was lost) and the rescue fires
-    - name: Bring the stack up before waiting for it
-      ansible.builtin.meta: flush_handlers
+    # unconditional on purpose: the pull reports no change when the image is
+    # already present, so a notified handler would never run on a host where the
+    # container is gone (es, 2026-12-23, after /var/lib/docker was lost) and
+    # the wait below would time out
+    - name: Bring the stack up
+      ansible.builtin.command: "{{ common_compose_command | default('docker compose') }} up -d"
+      args:
+        chdir: "{{ path }}"
+      register: untilwall_compose_up_result
+      changed_when: >-
+        untilwall_compose_up_result.stdout is search('Creating')
+        or untilwall_compose_up_result.stdout is search('Recreating')
+        or untilwall_compose_up_result.stdout is search('Starting')
       tags: [deploy]
 
     - name: Wait for container to be ready
@@ -50,7 +57,11 @@
     # no :stable tag is published on Docker Hub (only :latest and sha tags):
     # a pull of it failed with "not found" and masked the real error
     - name: Recreate the stack with the image already present
-      ansible.builtin.meta: flush_handlers
+      ansible.builtin.command: "{{ common_compose_command | default('docker compose') }} up -d"
+      args:
+        chdir: "{{ path }}"
+      register: untilwall_rollback_up
+      changed_when: false
       tags: [deploy]
 
     - name: Wait for rollback to complete
