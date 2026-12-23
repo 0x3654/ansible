@@ -7,7 +7,7 @@ required_packages:  # noqa: var-naming[no-role-prefix]
   - curl
   - bash
   - openssl
-  - vim
+  - vim-tiny  # editor only: full vim is not a role requirement (maint-slim drops it)
   - certbot
   - python3-setuptools
   - nginx

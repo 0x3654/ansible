@@ -1,0 +1,156 @@
+---
+- name: Slim the OS footprint on small VPS disks without losing function
+  hosts: "{{ target_hosts | default('vps') }}"
+  # optional hosts (nano test platform etc): being offline must not
+  # fail the maintenance run
+  ignore_unreachable: true
+  become: true
+  vars:
+    # Same set as the official debian:*-slim images; copyright files stay
+    # (licence compliance). en/ru locales are kept.
+    slim_dpkg_excludes: |
+      # Slim host policy (ansible: playbooks/maint-slim.yml)
+      path-exclude /usr/share/doc/*
+      path-include /usr/share/doc/*/copyright
+      path-exclude /usr/share/man/*
+      path-exclude /usr/share/locale/*
+      path-include /usr/share/locale/locale.alias
+      path-include /usr/share/locale/en*
+      path-include /usr/share/locale/ru*
+    slim_apt_conf: |
+      // Slim host policy (ansible: playbooks/maint-slim.yml): Recommends/Suggests are never pulled
+      APT::Install-Recommends "0";
+      APT::Install-Suggests "0";
+    slim_journal_max_use: 25M
+    # Nothing below is a runtime dependency on these hosts (apt-get -s: each goes alone).
+    # vim-tiny stays (it needs vim-common) and keeps the `vim` command via alternatives.
+    slim_remove_packages:
+      - vim
+      - vim-runtime
+      - python3-babel              # Recommends of python3-jinja2
+      - python-babel-localedata
+      - iso-codes                  # Recommends of python3-apt
+      - docker-ce-rootless-extras  # rootless docker is not used
+    # dropped only when no compose project on the host builds images
+    slim_buildx_package: docker-buildx-plugin
+
+  tasks:
+    - name: Disk used before
+      ansible.builtin.command: df -BM --output=used /
+      register: slim_df_before
+      changed_when: false
+
+    - name: Apply the slim policy
+      when: ansible_facts['pkg_mgr'] | default('') == 'apt'
+      block:
+        - name: apt never pulls Recommends/Suggests again
+          ansible.builtin.copy:
+            dest: /etc/apt/apt.conf.d/99-slim
+            content: "{{ slim_apt_conf }}"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: dpkg stops installing docs, man pages and foreign locales
+          ansible.builtin.copy:
+            dest: /etc/dpkg/dpkg.cfg.d/01-slim
+            content: "{{ slim_dpkg_excludes }}"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: One-time cleanup of what dpkg will no longer install
+          ansible.builtin.shell: |
+            set -eu
+            count() { wc -l | tr -d ' '; }
+            locs=0; docs=0; mans=0
+            [ -d /usr/share/locale ] && locs=$(find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'ru*' ! -name 'locale.alias' | count)
+            [ -d /usr/share/doc ] && docs=$(find /usr/share/doc -mindepth 2 \( \( -type f ! -name copyright \) -o -type l \) | count)
+            [ -d /usr/share/man ] && mans=$(find /usr/share/man -type f | count)
+            [ -d /usr/share/locale ] && find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'ru*' ! -name 'locale.alias' -exec rm -rf {} +
+            [ -d /usr/share/doc ] && find /usr/share/doc -mindepth 2 \( \( -type f ! -name copyright \) -o -type l \) -delete
+            [ -d /usr/share/doc ] && find /usr/share/doc -mindepth 1 -type d -empty -delete
+            [ -d /usr/share/man ] && find /usr/share/man -type f -delete
+            [ -d /usr/share/man ] && find /usr/share/man -mindepth 1 -depth -type d -empty -delete
+            command -v mandb >/dev/null 2>&1 && mandb -qc || true
+            echo "removed: locales=$locs docs=$docs man=$mans"
+          register: slim_cleanup
+          changed_when: "'removed: locales=0 docs=0 man=0' not in slim_cleanup.stdout"
+
+        - name: vim-tiny stays the editor
+          ansible.builtin.apt:
+            name: vim-tiny
+            state: present
+
+        - name: Does any compose project on this host build images?
+          ansible.builtin.command: >-
+            grep -rlE '^[[:space:]]*build:'
+            --include='*compose*.yml' --include='*compose*.yaml' /server
+          register: slim_compose_build
+          failed_when: false
+          changed_when: false
+
+        - name: Remove packages that carry no function on these hosts
+          ansible.builtin.apt:
+            name: "{{ slim_remove_packages + ([] if slim_compose_build.rc == 0 else [slim_buildx_package]) }}"
+            state: absent
+            purge: true
+
+        - name: Is the vim command still there?
+          ansible.builtin.stat:
+            path: /usr/bin/vim
+          register: slim_vim_cmd
+
+        - name: Keep the vim command (now vim-tiny)
+          ansible.builtin.shell: update-alternatives --install /usr/bin/vim vim /usr/bin/vim.tiny 10
+          when: not slim_vim_cmd.stat.exists
+
+        - name: Journald drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/journald.conf.d
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Cap the journal size
+          ansible.builtin.copy:
+            dest: /etc/systemd/journald.conf.d/10-slim.conf
+            content: |
+              [Journal]
+              # Slim host policy (ansible: playbooks/maint-slim.yml)
+              SystemMaxUse={{ slim_journal_max_use }}
+            owner: root
+            group: root
+            mode: "0644"
+          register: slim_journald
+          notify: Restart systemd-journald
+
+    - name: Run pending handlers (journald restart) before trimming
+      ansible.builtin.meta: flush_handlers
+
+    - name: Trim the journal to the new cap
+      ansible.builtin.command: journalctl --vacuum-size={{ slim_journal_max_use }}
+      when:
+        - ansible_facts['pkg_mgr'] | default('') == 'apt'
+        - slim_journald.changed | default(false)
+      register: slim_vacuum
+      changed_when: true
+
+    - name: Disk used after
+      ansible.builtin.command: df -BM --output=used /
+      register: slim_df_after
+      changed_when: false
+
+    - name: Slim result
+      ansible.builtin.debug:
+        msg:
+          - "disk used: {{ slim_df_before.stdout_lines | last | default('n/a', true) | trim }} -> {{ slim_df_after.stdout_lines | last | default('n/a', true) | trim }}"
+          - "cleanup: {{ slim_cleanup.stdout | default('skipped') }}"
+          - "journal: {{ (slim_vacuum.stdout_lines | default([]) | select('search', 'freed') | list) or 'cap already in effect' }}"
+
+  handlers:
+    - name: Restart systemd-journald
+      ansible.builtin.systemd:
+        name: systemd-journald
+        state: restarted
