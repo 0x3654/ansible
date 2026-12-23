@@ -9,6 +9,13 @@
       notify: docker up untilwall
       tags: [deploy]
 
+    # the compose-up handler would only run at the end of the play: on a host
+    # where the container is not running yet the wait below times out (es,
+    # 2026-12-23, after /var/lib/docker was lost) and the rescue fires
+    - name: Bring the stack up before waiting for it
+      ansible.builtin.meta: flush_handlers
+      tags: [deploy]
+
     - name: Wait for container to be ready
       ansible.builtin.wait_for:
         host: "127.0.0.1"
@@ -40,12 +47,10 @@
       tags: [deploy]
 
   rescue:
-    - name: Rollback to stable image
-      ansible.builtin.command:
-        cmd: "docker pull 0x3654/untilwall:stable"
-      register: untilwall_rollback_pull
-      changed_when: "'Downloaded newer image' in untilwall_rollback_pull.stdout or 'Pull complete' in untilwall_rollback_pull.stdout"
-      notify: docker up untilwall
+    # no :stable tag is published on Docker Hub (only :latest and sha tags):
+    # a pull of it failed with "not found" and masked the real error
+    - name: Recreate the stack with the image already present
+      ansible.builtin.meta: flush_handlers
       tags: [deploy]
 
     - name: Wait for rollback to complete
@@ -74,7 +79,7 @@
       vars:
         common_telegram_message: >-
           ❌ untilwall deployment FAILED on {{ inventory_hostname }}
-          Rolled back to :stable
+          Recreated with the present :latest
           Error: {{ ansible_failed_result.msg | default('Unknown error') }}
       when:
         - untilwall_telegram_bot_token | default('') | length > 0
@@ -83,5 +88,5 @@
 
     - name: Fail the playbook after rollback
       ansible.builtin.fail:
-        msg: "Deployment failed and rolled back to stable"
+        msg: "Deployment failed, stack recreated with the present :latest"
       tags: [deploy]
