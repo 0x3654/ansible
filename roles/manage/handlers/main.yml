@@ -17,9 +17,7 @@
 - name: docker up {{ ansible_role_name | basename }}  # noqa: name[casing]
   # shared body: the stack is brought up when its containers are missing,
   # recreated (restarted) when they exist - roles/common/tasks/compose-up.yml
-  ansible.builtin.include_role:
-    name: common
-    tasks_from: compose-up.yml
+  ansible.builtin.include_tasks: compose-up.yml
   vars:
     common_compose_up_args: >-
       {{ ('--pull always ' ~ (manage_compose_services | default([]) | join(' '))) if (manage_compose_services | default([]) | length > 0) else '' }}

@@ -1,0 +1,8 @@
+---
+# included from this role's "Docker up" handler: include_role is not allowed in a
+# handler itself (ansible-core 2.20), so the handler includes this file, which
+# includes the shared body
+- name: Stack up when missing, recreated when running
+  ansible.builtin.include_role:
+    name: common
+    tasks_from: compose-up.yml
